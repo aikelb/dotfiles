@@ -218,19 +218,5 @@
         }
       }
     }
-  },
-  "mcp": {
-    "servers": {
-      "nogon": {
-        "type": "remote",
-        "url": "http://10.48.237.1:4433/mcp",
-        "oauth": false,
-        "headers": {
-          "Authorization": "Bearer {env:NOGON_ACCESS_TOKEN}",
-          "Origin": "nogon://"
-        },
-        "timeout": 15000
-      }
-    }
   }
 }

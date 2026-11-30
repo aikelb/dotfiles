@@ -10,10 +10,11 @@
 #                     español. Sin visión. Piensa como mucho 4096 tokens. ia mellum mtp → con MTP
 #                     (no fue más rápido en ia-bench).
 #   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
-#   ia embla        → Embla 1 (en pruebas): MoE de 10B con 1B activo, muy rápido; solo chat (256K)
-#                     (su motor no admite herramientas ni imágenes). La primera vez clona y
-#                     compila embla-metal en ~/models/embla-metal (necesita Xcode o las
-#                     Command Line Tools) y descarga el modelo (5,6 GB).
+#   ia groot        → Groot-19B-A3B (en pruebas): MoE de 19B con 3B activos (parte de Qwen3.6-35B-A3B),
+#                     código y agentes. No cabe entero en 16 GB, así que va con BigMoeOnEdge
+#                     (bmoe-server, Apache 2.0): deja en memoria los expertos más usados y lee el
+#                     resto del SSD (solo lectura). Necesita bmoe-server instalado (ver run_groot);
+#                     la primera vez descarga el modelo (11,7 GB) en ~/models/groot.
 #   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
 #                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
 #                     (alias: ia voz) · ia voice stop → parar solo la voz
@@ -26,14 +27,16 @@
 #                     (code · agent · chat · vision · docs · ocr · voice)
 #   ia list         → ver qué está instalado y cuánto ocupa
 #   ia rm <modelo>  → borrar un modelo o borrador, pide confirmación
-#                     (mellum|ocr|voice|embla, y los descartados: mellum-fast|ornith|inkling|bonsai|
-#                     mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|lfm3-audio|qwen3-tts)
+#                     (mellum|ocr|voice|groot, y los descartados: embla|mellum-fast|ornith|inkling|
+#                     bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|lfm3-audio|qwen3-tts)
 #   ia stop         → parar todo lo que esté corriendo (también la voz)
 #
 # Modelos descartados (para la revisión de modelos, ver ~/git/ops/docs/revision-modelos.md):
 #   Ornith-1.5 9B (23 nov 2026): bueno, pero pesado y lento para OpenCode (~15 tok/s).
 #   Inkling 2 Mini (23 nov 2026): solo cabe en Q2 y va a ~1,7 tok/s (pide 32 GB).
 #   Mellum2.1 Instruct (26 nov 2026): rápido, pero falla el código sin razonar (19 sobre 100).
+#   Embla 1 (30 nov 2026): solo chat, sin herramientas y código de 5 sobre 100; se quita para
+#     quedarnos con un único modelo de texto centrado en programar en inglés.
 #
 # Variables opcionales:
 #   IA_CTX=32768 ia ocr    → cambiar el contexto
@@ -43,6 +46,8 @@
 #   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2 por defecto)
 #   IA_THINK=8192 ia mellum → límite de tokens pensando (4096 por defecto; -1 = sin límite)
 #   IA_SERVER=/ruta ia …   → usar otro llama-server en vez de «llama serve»
+#   IA_BMOE=/ruta ia groot → usar otro bmoe-server (por defecto el del PATH o ~/.local/bin)
+#   IA_BMOE_ARGS="--cache-mb 6000" ia groot → opciones extra para bmoe-server
 #   IA_YES=1 ia …          → no preguntar nada (lo usa ia-bench)
 #   IA_VOICE_PORT=8091     → puerto de la voz (por defecto 8090)
 #   IA_VOICE_REF=~/x.wav   → voz de referencia para clonar (por defecto ~/models/voices/ibai.wav)
@@ -103,12 +108,19 @@ VOICE_MARK="chatterbox-GGUF"   # how the voice server is told apart from the tex
 PAT_LFM3A="LFM3-Audio-2B-GGUF"
 PAT_QWEN3TTS="Qwen3-TTS-12Hz-1.7B-Base-GGUF"
 
-# Embla 1 (Sevren, MIT): no va con llama.cpp, usa su propio motor Metal (embla-metal, MIT).
-# El motor se clona y se compila con Swift la primera vez; el modelo (5,6 GB) va a la caché de HF.
+# Embla 1: discarded 30 nov 2026 (chat only, no tools); kept so `ia rm embla` can clear it
 PAT_EMBLA="sevren-ai--Embla1-4bit"
 EMBLA_DIR="$MODELS/embla-metal"
-EMBLA_GIT="https://github.com/sevren-ai/embla-metal"
-EMBLA_COMMIT="ee3734ae67eba22008461bef18fd8fecbd2fab85"   # versión revisada el 17 nov 2026
+
+# Groot-19B-A3B (GrootTeam, Apache 2.0), testing since 30 nov 2026. 11,7 GB in Q4_K_M: too big to
+# load whole next to everything else in 16 GB, so it runs on BigMoeOnEdge (Helldez, Apache 2.0),
+# which keeps the always-used weights and the most-used experts in RAM and reads the rest from
+# the SSD (read only). bmoe-server takes a local file, not a Hugging Face repo, so `ia` downloads
+# the single GGUF by URL (no vision projector: OpenCode does not need it).
+GROOT_DIR="$MODELS/groot"
+GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
+GROOT_URL="https://huggingface.co/GrootTeam/Groot-19B-A3B-261023-GGUF/resolve/main/$GROOT_FILE"
+BMOE_BIN="${IA_BMOE:-$(command -v bmoe-server || echo "$HOME/.local/bin/bmoe-server")}"
 
 # Muestreo recomendado para programar (Ornith; Qwopus usa el de Qwen3.5)
 SAMPLING_CODE=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
@@ -123,13 +135,13 @@ SAMPLING_CODE=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
 #   ocr     pasar documentos a texto, muy rápido
 #   voice   leer textos en voz alta (texto a voz)
 ALL_TAGS="code agent chat vision docs ocr voice"
-MODEL_IDS="mellum ocr embla voice"
+MODEL_IDS="mellum groot ocr voice"
 
 tags_of() {
   case "$1" in
     mellum)  echo "code agent chat" ;;
     ocr)    echo "ocr docs" ;;
-    embla)  echo "chat" ;;   # su servidor no admite herramientas ni imágenes
+    groot)  echo "code agent chat" ;;
     voice)  echo "voice" ;;
   esac
 }
@@ -138,13 +150,13 @@ name_of() {
   case "$1" in
     mellum)  echo "Mellum2.1 12B · MoE 2,5B activos, 64K" ;;
     ocr)    echo "Xiaomi-OCR-0" ;;
-    embla)  echo "Embla 1 · MoE 10B, 1B activo, 256K" ;;
+    groot)  echo "Groot 19B · MoE 3B activos, con BigMoeOnEdge, 64K" ;;
     voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
   esac
 }
 
 testing_of() {  # modelos que aún están en pruebas
-  case "$1" in embla) return 0 ;; *) return 1 ;; esac
+  case "$1" in groot) return 0 ;; *) return 1 ;; esac
 }
 
 fmt_tags() {
@@ -180,7 +192,7 @@ norm_tag() {  # acepta también los nombres en español: «código», «programa
 
 installed_id() {
   case "$1" in
-    embla)  has_embla ;;
+    groot)  has_groot ;;
     mellum)  has_mellum ;;
     ocr)    has_ocr ;;
     voice)  has_voice ;;
@@ -247,7 +259,9 @@ has_dflash_qwen()   { in_hf_cache "$PAT_DFLASH_QWEN"; }
 has_ornith()        { in_hf_cache "$PAT_ORNITH"; }
 has_ornith_dflash() { in_hf_cache "$PAT_ORNITH_DFLASH"; }
 has_qwopus()        { in_hf_cache "$PAT_QWOPUS"; }
-has_embla()         { in_hf_cache "$PAT_EMBLA"; }
+has_embla()         { in_hf_cache "$PAT_EMBLA" || [[ -d "$EMBLA_DIR" ]]; }
+has_groot()         { [[ -f "$GROOT_DIR/$GROOT_FILE" ]]; }
+has_bmoe()          { [[ -x "$BMOE_BIN" ]]; }
 has_voice()         { in_hf_cache "$PAT_VOICE"; }
 has_lfm3a()         { in_hf_cache "$PAT_LFM3A"; }
 has_qwen3tts()      { in_hf_cache "$PAT_QWEN3TTS"; }
@@ -256,6 +270,7 @@ old_installed() {
   case "$1" in
     mimo)          has_mimo ;;
     mellum-fast)   has_mellum_fast ;;
+    embla)         has_embla ;;
     mimo-mtp)      has_mimo_mtp ;;
     qwopus)        has_qwopus ;;
     ornith)        has_ornith ;;
@@ -280,11 +295,11 @@ list_installed() {
   echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
   echo
   echo "En pruebas:"
-  echo "  embla   $(mark has_embla '5,6 GB + compilar el motor')   $(fmt_tags embla)"
+  echo "  groot   $(mark has_groot '11,7 GB')   $(fmt_tags groot) · motor: $(if has_bmoe; then echo "bmoe-server ✓"; else echo "falta bmoe-server"; fi)"
   echo
   # Descartados en ia-bench (9 nov 2026): solo salen si siguen en disco, para borrarlos con ia rm
   local old="" id
-  for id in mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
+  for id in embla mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
     if old_installed "$id"; then old="$old $id"; fi
   done
   if [[ -n "$old" ]]; then
@@ -300,7 +315,7 @@ list_installed() {
 
 server_pids() {  # $1 = all|text|voice; prints the PIDs of running model servers
   local which="$1" p pid cmd
-  for p in "llama-server" "llama serve" "embla serve"; do
+  for p in "llama-server" "llama serve" "embla serve" "bmoe-server"; do
     for pid in $(pgrep -f "$p" 2>/dev/null || true); do
       cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
       [[ -n "$cmd" ]] || continue
@@ -390,11 +405,12 @@ delete_model() {  # $1 = mimo|9b|ocr
     ornith)        label="Ornith-1.5 9B (descartado)";      collect_cache "$PAT_ORNITH" ;;
     ornith-dflash) label="borrador DFlash de Ornith";       collect_cache "$PAT_ORNITH_DFLASH" ;;
     qwopus)        label="Qwopus3.5 9B Coder Flash";        collect_cache "$PAT_QWOPUS" ;;
-    embla)         label="Embla 1 (modelo y motor embla-metal)"; collect_cache "$PAT_EMBLA"; add_if_exists "$EMBLA_DIR" ;;
+    embla)         label="Embla 1 (descartado: modelo y motor embla-metal)"; collect_cache "$PAT_EMBLA"; add_if_exists "$EMBLA_DIR" ;;
+    groot)         label="Groot-19B-A3B (~/models/groot; bmoe-server se conserva)"; add_if_exists "$GROOT_DIR" ;;
     voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
     lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
     qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [mellum|mellum-fast|ocr|voice|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
+    *) echo "Uso: ia rm [mellum|groot|ocr|voice|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
   esac
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
@@ -429,6 +445,8 @@ delete_menu() {
   has_qwen3tts && echo "  11) Qwen3-TTS 1.7B (voz descartada)"
   has_mellum && echo "  12) Mellum2.1 12B"
   has_inkling && echo "  13) Inkling 2 Mini"
+  has_groot && echo "  14) Groot-19B-A3B"
+  has_embla && echo "  15) Embla 1 (descartado)"
   echo "  q) Volver"
   read -r -p "> " opt
   case "$opt" in
@@ -445,6 +463,8 @@ delete_menu() {
     11) delete_model qwen3-tts ;;
     12) delete_model mellum ;;
     13) delete_model inkling ;;
+    14) delete_model groot ;;
+    15) delete_model embla ;;
     *) exit 0 ;;
   esac
 }
@@ -544,36 +564,35 @@ run_mellum() {
   serve "Mellum2.1 12B" "$MELLUM_REPO" "$mode" "" "mtp" "${SAMPLING_CODE[@]}"
 }
 
-run_embla() {
-  # Embla 1 (Sevren, MIT): MoE para móviles, 10B en total (3B son una tabla «engram» que
-  # se lee del disco) y 1B activo por token; entrenado para 4 bits. Sin herramientas ni visión.
-  CUR_ID=embla
-  local bin="$EMBLA_DIR/.build/release/embla"
-  if [[ ! -x "$bin" ]]; then
-    command -v git >/dev/null 2>&1 || { echo "✗ Falta git (xcode-select --install)"; exit 1; }
-    command -v swift >/dev/null 2>&1 || {
-      echo "✗ Falta Swift para compilar el motor de Embla. Instala las Command Line Tools:"
-      echo "    xcode-select --install"
-      exit 1
-    }
-    if [[ ! -d "$EMBLA_DIR/.git" ]]; then
-      echo "↓ Primera vez: clonando embla-metal en ${EMBLA_DIR}…"
-      git clone --quiet "$EMBLA_GIT" "$EMBLA_DIR"
-    fi
-    git -C "$EMBLA_DIR" fetch --quiet origin || true
-    git -C "$EMBLA_DIR" -c advice.detachedHead=false checkout --quiet "$EMBLA_COMMIT"
-    echo "⚙︎ Compilando el motor de Embla (la primera vez tarda un par de minutos)…"
-    (cd "$EMBLA_DIR" && swift build -c release --product embla)
+run_groot() {
+  # Groot-19B-A3B (Apache 2.0): starts from Qwen3.6-35B-A3B, 19B in total and ~3B active per token;
+  # the card claims it beats Qwen3.6-35B-A3B and Gemma-4-26B-A4B with shorter answers. It runs on
+  # BigMoeOnEdge (bmoe-server), which speaks the OpenAI API with tool calls, ignores the request's
+  # «model» field (so OpenCode's local/local keeps working) and answers llama-server's /health,
+  # /v1/models and «timings» (what ia-bench reads).
+  CUR_ID=groot
+  if ! has_bmoe; then
+    echo "✗ Falta bmoe-server (BigMoeOnEdge, Apache 2.0). Instálalo con su instalador oficial, que"
+    echo "  comprueba la firma y el SHA-256 del paquete y lo deja en ~/.local/lib/bigmoeonedge con los"
+    echo "  comandos en ~/.local/bin:"
+    echo "    curl -fsSL https://github.com/Helldez/BigMoeOnEdge/releases/latest/download/install.sh | sh"
+    exit 1
   fi
-  if ! has_embla; then
-    echo "↓ Primera vez: descargando Embla 1 (~5,6 GB)…"
-    "$bin" download
+  if ! has_groot; then
+    echo "↓ Primera vez: descargando Groot-19B-A3B Q4_K_M (~11,7 GB) en ${GROOT_DIR}…"
+    mkdir -p "$GROOT_DIR"
+    curl -fL -C - --progress-bar -o "$GROOT_DIR/$GROOT_FILE.part" "$GROOT_URL"
+    mv "$GROOT_DIR/$GROOT_FILE.part" "$GROOT_DIR/$GROOT_FILE"
   fi
-  # Contexto máximo del modelo (256K): la caché KV de Embla ocupa ~2,6 KB por token (~0,7 GB llena)
-  CTX="${IA_CTX:-262144}"
+  CTX="${IA_CTX:-65536}"
+  local args=()
+  # --auto measures the machine and the model and picks the expert cache, threads and placement
+  if "$BMOE_BIN" --help 2>&1 | grep -q -- "--auto"; then args+=(--auto); fi
   stop_text; check_memory
-  banner "Embla 1 · MoE 10B, 1B activo · solo chat (sin herramientas ni imágenes)"
-  exec "$bin" serve --port "$PORT" --context "$CTX"
+  banner "Groot-19B-A3B · BigMoeOnEdge (expertos desde el SSD)"
+  # shellcheck disable=SC2086
+  exec "$BMOE_BIN" -m "$GROOT_DIR/$GROOT_FILE" -c "$CTX" --port "$PORT" \
+    ${args[@]+"${args[@]}"} ${IA_BMOE_ARGS:-}
 }
 
 run_ocr() {
@@ -729,7 +748,7 @@ menu() {
   echo "  2) Xiaomi-OCR      $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  3) Voz (Chatterbox) $(mark has_voice '1,2 GB')   $(fmt_tags voice) (puerto $VOICE_PORT)"
   echo "  En pruebas:"
-  echo "  4) Embla 1         $(mark has_embla '5,6 GB')   $(fmt_tags embla)"
+  echo "  4) Groot 19B       $(mark has_groot '11,7 GB')   $(fmt_tags groot) (BigMoeOnEdge)"
   echo "  t) ¿Qué uso para…? (modelos por etiqueta)"
   echo "  l) Ver instalados y espacio ocupado"
   echo "  b) Borrar un modelo"
@@ -740,7 +759,7 @@ menu() {
     1) run_mellum ;;
     2) run_ocr ;;
     3) run_voice ;;
-    4) run_embla ;;
+    4) run_groot ;;
     t|T) by_tag ;;
     l|L) list_installed ;;
     b|B) delete_menu ;;
@@ -752,7 +771,8 @@ menu() {
 case "${1:-}" in
   mellum)        run_mellum "${2:-}" ;;
   ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia mellum». Para borrarlo del disco: ia rm $1"; exit 1 ;;
-  embla)         run_embla ;;
+  groot)         run_groot ;;
+  embla)         echo "Embla 1 se quitó el 30 nov 2026 (solo chat, sin herramientas); usa «ia mellum». Para borrarlo del disco: ia rm embla"; exit 1 ;;
   voice|voz)     case "${2:-}" in stop) stop_voice; echo "Listo." ;; list) list_voices ;; *) run_voice ;; esac ;;
   say)           shift; say_text ${@+"$@"} ;;
   mimo|qwopus)   echo "«$1» se descartó en ia-bench (9 nov 2026); usa «ia mellum». Para borrarlo: ia rm $1"; exit 1 ;;
@@ -763,5 +783,5 @@ case "${1:-}" in
   rm)            delete_model "${2:-}" ;;
   stop)          stop_all; echo "Listo." ;;
   "")            menu ;;
-  *)             echo "Uso: ia [mellum [mtp]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+  *)             echo "Uso: ia [mellum [mtp]|groot|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
 esac
