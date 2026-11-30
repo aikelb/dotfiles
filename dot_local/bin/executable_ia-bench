@@ -10,7 +10,6 @@
 # Uso:
 #   ia-bench                          → los modelos principales (descarga los que falten)
 #   ia-bench mellum mellum-mtp        → solo esos (variantes incluidas)
-#   ia-bench groot mellum             → Groot (BigMoeOnEdge) frente a Mellum en la misma ejecución
 #   ia-bench --installed-only         → salta los que no estén descargados
 #   ia-bench --code-runs 3            → repite la prueba de código N veces
 #   ia-bench --max-tokens 4096        → límite de tokens por respuesta (por defecto 8192:
@@ -73,14 +72,11 @@ MODELOS = [
      "ia": ["mellum", "mtp"], "pruebas": ["velocidad"], "base": "mellum", "lista": "mellum"},
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
-    # Testing since 30 nov 2026: MoE that does not fit whole in 16 GB, run on BigMoeOnEdge
-    {"nombre": "groot", "descripcion": "Groot-19B-A3B con BigMoeOnEdge (expertos desde el SSD)",
-     "ia": ["groot"], "pruebas": ["texto"], "lista": "groot"},
 ]
-TAMANOS = {"mellum": 8.1, "ocr": 0.9, "groot": 11.7}  # GB to download, by `ia list` id
+TAMANOS = {"mellum": 8.1, "ocr": 0.9}  # GB to download, by `ia list` id
 
 # Server processes that `ia` can start (pgrep/pkill -f take an extended regex)
-PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve|embla serve|bmoe-server")
+PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve")
 
 # Prompt de transcripción que recomienda cada modelo de OCR
 PROMPT_TRANSCRIBIR = {
