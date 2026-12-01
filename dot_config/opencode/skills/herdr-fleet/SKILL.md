@@ -2,7 +2,7 @@
 name: Herdr Fleet
 description: >
   Dispatch and verify work on herdr-managed agents (OpenCode workers on
-  `openai/gpt-6.1-terra` with medium reasoning by default, Command Code as the
+  the latest OpenAI Terra or Sol model with medium reasoning by default, Command Code as the
   alternative; zero data retention on every request). Use when the user asks to offload, dispatch,
   fan out, or orchestrate tasks across OpenCode/codex/Claude panes, or asks
   about the herd. Enforces: fleet workers get no disk access except exact,
@@ -27,7 +27,7 @@ description: >
      how readily they try to work around limits. Default is **no filesystem
      access** beyond their task allowlist, as set by the **Sandbox Session**
      skill: exact paths, no shell, no search outside the grant (rule 2).
-   - **OpenAI workers** (`openai/gpt-6.1-terra` and `openai/gpt-6-luna` in OpenCode, codex) are trusted
+   - **OpenAI workers** (latest Terra/Sol, e.g. `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`, and Luna in OpenCode, codex) are trusted
      more on the laptop (user decision, 20/11/2026). Inside the project repo
      they may read, grep, glob and ls freely, except `.env*`, `*.pem` and
      `*.key`; they write only in the folders named in the prompt; shell only
@@ -77,7 +77,9 @@ description: >
 
 | Task | Tier |
 |---|---|
-| Non-sensitive mechanics, code, docs, research | **Default: `openai/gpt-6.1-terra`, `medium` reasoning variant** (ChatGPT Go, zero retention), with the OpenAI grant from rule 1. The `model` in `~/.config/opencode/opencode.jsonc` is the user's own default and may be another model (even a free, non-ZDR one): a new worker opens on it, so always switch it to `openai/gpt-6.1-terra` + `medium` and check the status line before the first dispatch. On a ChatGPT usage-limit screen: stop, report the reset time (Atlantic/Canary) and ask before moving the task to Command Code. |
+| Non-sensitive mechanics, code, docs, research | **Default: the latest Terra (currently `openai/gpt-6.1-terra`), `medium` reasoning variant** (ChatGPT Go, zero retention), with the OpenAI grant from rule 1. |
+| Harder or security-sensitive code (auth, crypto, access rules, concurrency), design-heavy work | **The latest Sol (currently `openai/gpt-6.2-sol`), `medium`**. Claude picks Terra or Sol per task by fit, without asking, and says which in the dispatch report. |
+| Picking the model | "Latest" = highest version in `opencode models \| grep openai/` (ignore `-fast` variants unless the user asks); recheck at the start of a session and update the "currently" names here when a newer one appears. The `model` in `~/.config/opencode/opencode.jsonc` is the user's own default and may be another model (even a free, non-ZDR one): a new worker opens on it, so always switch it to the chosen Terra/Sol + `medium` and check the status line before the first dispatch. On a ChatGPT usage-limit screen: stop, report the reset time (Atlantic/Canary) and ask before moving the task to Command Code. |
 | Command Code, when the user asks for it or approves it after a ChatGPT limit | `commandcode/deepseek/deepseek-v4.1-flash`; on weekdays 01–04 and 06–10 UTC (DeepSeek peak price) start with `commandcode/xiaomi/mimo-v2.6-flash` instead. Every request carries `x-cmd-zdr: 1`. Workers get the Command Code grant from rule 1. |
 | Harder task on Command Code, or the cheap model fell short on it | `commandcode/xiaomi/mimo-v2.6-pro` → `commandcode/tencent/hy4-preview` → `commandcode/deepseek/deepseek-v4-pro`; tell the user which one |
 | Hard task the user asked to give to the strongest worker | `commandcode/moonshotai/Kimi-K3.1-Pro`, one task per session (its cached tokens cost ~70x DeepSeek Flash's) |
@@ -86,7 +88,7 @@ description: >
 | Command Code **free** models (`commandcode-free/…`: Glyph Cluster, Flint, Inkling 2 Small) | Not zero-retention: prompts may be retained or used for training. Never a default, never a fallback (not for allowance-out, not when the plan window is hit). Only when the user explicitly allows them in this session or for this launch, and only for non-sensitive content (public code, generic questions, docs with no private data). Say in the dispatch report that a free model was used. |
 | Always, with Command Code | Never buy credits, turn on auto reload or remove the ZDR header. Never use Muse "Contributor" models (e.g. Muse Spark 1.3 Contributor): they train on request data. A `422 cmd_zdr_no_providers` means that model has no ZDR route: pick another, don't work around it. Any other model switch still follows the Dialog gate. |
 | Privacy-critical, no external egress | local/local (whatever model `ia` is serving) — only if the `ia` server (llama.cpp) is up on port 8080; verify before use |
-| ChatGPT Go: `openai/gpt-6.1-terra` (default, `medium`) or `openai/gpt-6-luna` in OpenCode, or codex | Zero retention (confirmed by the user, 26/11/2026). Terra medium is the default worker for non-sensitive code, with the OpenAI grant from rule 1; use another reasoning variant or Luna only when the user asks; stop on usage-limit screens |
+| ChatGPT Go: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra), or codex | Zero retention for all of them (confirmed by the user, 26/11/2026 and 30/11/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
 | `zai-org/GLM-5.3` and other `commandcode/` models not ranked above | Only when the user asks for them |
 | Claude | Never dispatch from this skill. Claude panes belong to the user |
 
@@ -110,8 +112,8 @@ Notes (opencode v2.3.0):
   `herdr pane run <pane> "source ~/.zshrc"`.
 - There is no `-m` flag: start plain (opens on the config default), then pick the
   model with `herdr pane send-text <pane> "/models"` + `herdr agent send-keys
-  <name> enter`, type the model name (`gpt-6.1-terra`), `enter`, then pick the
-  reasoning variant: `medium` for Terra (`Default` for Command Code models)
+  <name> enter`, type the model name (e.g. `gpt-6.1-terra` or `gpt-6.2-sol`), `enter`, then pick the
+  reasoning variant: `medium` for Terra/Sol (`Default` for Command Code models)
   and `enter`. Check the status line shows model and variant before dispatching.
 - For read-only work (reviews, research) switch to the **Plan** agent
   (`herdr agent send-keys <name> shift+tab`): it cannot edit files. Plan keeps
@@ -148,7 +150,7 @@ herdr agent wait <name> --timeout 60000
 herdr agent read <name> --source recent-unwrapped --lines 120
 ```
 On `agent_not_idle` → wait and retry once, then fall back to `--source visible`.
-Verify: (a) the status line shows the expected tier (`gpt-6.1-terra` with
+Verify: (a) the status line shows the expected tier (the chosen Terra/Sol with
 `medium`, or the model it was switched to), (b) the answer actually addresses the
 task — read the code/diff yourself; worker summaries have claimed work that
 was never done. Report what you saw, quoting the agent.

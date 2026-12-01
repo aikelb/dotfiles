@@ -1,10 +1,10 @@
 notify = ["/Users/aike/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended"]
-model = "gpt-5.6-terra"
+model = "gpt-6.2-astra"
 model_reasoning_effort = "high"
 
 [desktop]
 followUpQueueMode = "steer"
-conversationDetailMode = "STEPS_COMMANDS"
+conversationDetailMode = "STEPS_PROSE"
 
 [marketplaces.openai-bundled]
 source_type = "local"
