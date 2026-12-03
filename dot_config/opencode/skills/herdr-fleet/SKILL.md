@@ -1,27 +1,38 @@
 ---
-name: Herdr Fleet
+name: herdr-fleet
 description: >
-  Dispatch and verify work on herdr-managed agents (OpenCode workers on
-  the latest OpenAI Terra or Sol model with medium reasoning by default, Command Code as the
-  alternative; zero data retention on every request). Use when the user asks to offload, dispatch,
-  fan out, or orchestrate tasks across OpenCode/codex/Claude panes, or asks
-  about the herd. Enforces: fleet workers get no disk access except exact,
-  non-sensitive paths the orchestrator grants; secret/credential paths are
-  never auto-granted; one action per user confirmation; never answer trust/
-  permission/usage dialogs; verify agent state and output before reporting.
+  Orchestrate herdr-managed agents from any harness or model (Claude Code, OpenCode,
+  Codex): dispatch tasks to OpenCode workers (latest OpenAI Terra/Sol, medium; Command
+  Code as fallback; zero retention) and verify them. Use when the user asks to offload,
+  dispatch, fan out or orchestrate work across panes, or asks about the herd. Workers get
+  only exact granted paths, never secrets; one action per confirmation; never answer
+  trust/permission/usage dialogs.
 ---
 
-> **If you are an OpenCode/codex worker reading this file:** you are NOT the
-> orchestrator. You may only touch the exact paths listed in your task prompt.
-> Anything else — including reading — is forbidden. If you need more, stop and
-> ask in your reply.
+## Who is the orchestrator
+
+The orchestrator is the session the user is talking to directly and that loaded
+this skill to dispatch work: it can be any harness (Claude Code, OpenCode,
+Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
+
+- **Orchestrator:** your current task came from the user, not with the
+  `[herdr-fleet task]` marker. You follow the whole skill. Your own pane is
+  `$HERDR_PANE_ID`: never dispatch to it, never read it as a worker.
+- **Worker:** your current task starts with `[herdr-fleet task]` (sent by an
+  orchestrator through `herdr agent prompt`). You are NOT the orchestrator: do
+  not dispatch, start or prompt agents. You may only touch the exact paths
+  listed in your task prompt; anything else — including reading — is
+  forbidden. If you need more, stop and ask in your reply.
 
 ## User governance rules (non-negotiable)
 
 1. **Disk access — who may touch what.**
-   - **Claude orchestrator sessions** may read and write the disk as needed
-     for the task, under the normal Claude Code permission mode. No extra
-     per-read confirmation is required by this skill.
+   - **The orchestrator session** (whatever harness and model the user chose
+     for it) may read and write the disk as needed for the task, under its own
+     harness's permission mode (Claude Code permission mode, OpenCode
+     `permission` config, Codex sandbox/approval policy). No extra per-read
+     confirmation is required by this skill. The worker tiers below apply to
+     workers only, even when the orchestrator runs the same model.
    - **Command Code workers** (`commandcode/…`, and any other non-OpenAI,
      non-Claude model) are untrusted: we don't know what these models do, or
      how readily they try to work around limits. Default is **no filesystem
@@ -36,16 +47,16 @@ description: >
      the repo, their own config. State this grant in the prompt.
    - Rules 3 (never auto-granted) and 4 (audit, stop on a step outside the
      grant) apply to both.
-2. **Grants to Command Code workers.** The Claude orchestrator may grant a worker access to
+2. **Grants to Command Code workers.** The orchestrator may grant a worker access to
    specific files/directories, only if:
    - the paths are exact (no `~`, no globs reaching outside the project, no
      parent dirs like `/Users/aike` or `~/git`);
-   - Claude has checked them first and they contain no sensitive or private
+   - the orchestrator has checked them first and they contain no sensitive or private
      information (no secrets, tokens, `.env`, personal data, private notes);
    - the grant is written into the task prompt as an explicit allowlist
      (`You may read/write ONLY: <paths>. Do not access anything else.`) and
      stated read-only vs read-write;
-   - Claude tells the user which paths were granted, in the same message
+   - the orchestrator tells the user which paths were granted, in the same message
      that reports the dispatch.
 
     The full grant policy (scope, escalation when a grant is missing) lives in
@@ -53,7 +64,7 @@ description: >
     task-prompt allowlists.
 
 3. **Never auto-granted.** Secret and credential paths need an explicit user
-   approval naming the path, every time — Claude may not grant them on its own.
+   approval naming the path, every time — the orchestrator may not grant them on its own.
    Canonical list and rules: **Sandbox Session** → Grants → Secret paths (it
    includes `~/.config/opencode`: workers must not edit their own rules).
    Same for network/credential actions: `ssh`, `scp`, `git push`, `curl`
@@ -78,26 +89,27 @@ description: >
 | Task | Tier |
 |---|---|
 | Non-sensitive mechanics, code, docs, research | **Default: the latest Terra (currently `openai/gpt-6.1-terra`), `medium` reasoning variant** (ChatGPT Go, zero retention), with the OpenAI grant from rule 1. |
-| Harder or security-sensitive code (auth, crypto, access rules, concurrency), design-heavy work | **The latest Sol (currently `openai/gpt-6.2-sol`), `medium`**. Claude picks Terra or Sol per task by fit, without asking, and says which in the dispatch report. |
+| Harder or security-sensitive code (auth, crypto, access rules, concurrency), design-heavy work | **The latest Sol (currently `openai/gpt-6.2-sol`), `medium`**. The orchestrator picks Terra or Sol per task by fit, without asking, and says which in the dispatch report. |
 | Picking the model | "Latest" = highest version in `opencode models \| grep openai/` (ignore `-fast` variants unless the user asks); recheck at the start of a session and update the "currently" names here when a newer one appears. The `model` in `~/.config/opencode/opencode.jsonc` is the user's own default and may be another model (even a free, non-ZDR one): a new worker opens on it, so always switch it to the chosen Terra/Sol + `medium` and check the status line before the first dispatch. On a ChatGPT usage-limit screen: stop, report the reset time (Atlantic/Canary) and ask before moving the task to Command Code. |
 | Command Code, when the user asks for it or approves it after a ChatGPT limit | `commandcode/deepseek/deepseek-v4.1-flash`; on weekdays 01–04 and 06–10 UTC (DeepSeek peak price) start with `commandcode/xiaomi/mimo-v2.6-flash` instead. Every request carries `x-cmd-zdr: 1`. Workers get the Command Code grant from rule 1. |
 | Harder task on Command Code, or the cheap model fell short on it | `commandcode/xiaomi/mimo-v2.6-pro` → `commandcode/tencent/hy4-preview` → `commandcode/deepseek/deepseek-v4-pro`; tell the user which one |
 | Hard task the user asked to give to the strongest worker | `commandcode/moonshotai/Kimi-K3.1-Pro`, one task per session (its cached tokens cost ~70x DeepSeek Flash's) |
-| Worker runs out of one **model's** monthly allowance (a limit error that names the model or its allowance, not the plan) | Pre-authorized by the user, no need to ask: Claude switches that worker to the next `commandcode/` model with allowance left, in this order: `deepseek/deepseek-v4.1-flash` → `xiaomi/mimo-v2.6-flash` → `z-ai/glm-5.3-flash` → `minimax/minimax-m3.1-flash` → `tencent/hy4-flash` → `MiniMaxAI/MiniMax-M3` (`/models` in the pane; opencode v2.3+ has no `-m` flag), re-dispatches the task and tells the user which model it moved to and why. |
-| Command Code **plan** window hit: `429 RATE_LIMITED`, "You've reached your 5-hour/weekly usage limit for your plan … resets at <time>" | The whole plan is paused and every `commandcode/` model will fail the same way, so don't switch models. Stop dispatching to Command Code workers, report the reset time (convert to Atlantic/Canary) and keep the work with Claude. No local/local or other provider unless the user asks for it. |
+| Worker runs out of one **model's** monthly allowance (a limit error that names the model or its allowance, not the plan) | Pre-authorized by the user, no need to ask: the orchestrator switches that worker to the next `commandcode/` model with allowance left, in this order: `deepseek/deepseek-v4.1-flash` → `xiaomi/mimo-v2.6-flash` → `z-ai/glm-5.3-flash` → `minimax/minimax-m3.1-flash` → `tencent/hy4-flash` → `MiniMaxAI/MiniMax-M3` (`/models` in the pane; opencode v2.3+ has no `-m` flag), re-dispatches the task and tells the user which model it moved to and why. |
+| Command Code **plan** window hit: `429 RATE_LIMITED`, "You've reached your 5-hour/weekly usage limit for your plan … resets at <time>" | The whole plan is paused and every `commandcode/` model will fail the same way, so don't switch models. Stop dispatching to Command Code workers, report the reset time (convert to Atlantic/Canary) and keep the work with the orchestrator. No local/local or other provider unless the user asks for it. |
 | Command Code **free** models (`commandcode-free/…`: Glyph Cluster, Flint, Inkling 2 Small) | Not zero-retention: prompts may be retained or used for training. Never a default, never a fallback (not for allowance-out, not when the plan window is hit). Only when the user explicitly allows them in this session or for this launch, and only for non-sensitive content (public code, generic questions, docs with no private data). Say in the dispatch report that a free model was used. |
 | Always, with Command Code | Never buy credits, turn on auto reload or remove the ZDR header. Never use Muse "Contributor" models (e.g. Muse Spark 1.3 Contributor): they train on request data. A `422 cmd_zdr_no_providers` means that model has no ZDR route: pick another, don't work around it. Any other model switch still follows the Dialog gate. |
 | Privacy-critical, no external egress | local/local (whatever model `ia` is serving) — only if the `ia` server (llama.cpp) is up on port 8080; verify before use |
 | ChatGPT Go: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra), or codex | Zero retention for all of them (confirmed by the user, 26/11/2026 and 30/11/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
 | `zai-org/GLM-5.3` and other `commandcode/` models not ranked above | Only when the user asks for them |
-| Claude | Never dispatch from this skill. Claude panes belong to the user |
+| Claude, and any pane the user is driving (including the orchestrator's own, `$HERDR_PANE_ID`) | Never dispatch from this skill. Those panes belong to the user |
 
 ## Runbook
 
 ### 0. Preflight
 `test "${HERDR_ENV:-}" = 1` — if it fails, say you are not inside herdr and stop.
 Then: `herdr status`, `herdr agent list`. Reuse existing idle agents instead of
-creating new ones.
+creating new ones. Skip your own pane (`$HERDR_PANE_ID`) and any agent whose
+pane matches it: that is you, not a worker.
 
 ### 1. Acquiring a worker (needs approval)
 ```
@@ -135,8 +147,10 @@ enter`, then check the status line still shows the intended model (pick it
 again with `/models`, variant included, if not). Only follow-ups to the same task stay in the
 same session.
 ```
-herdr agent prompt <name> "<single, concrete task + path allowlist>" --wait --timeout 120000
+herdr agent prompt <name> "[herdr-fleet task] <single, concrete task + path allowlist>" --wait --timeout 120000
 ```
+Every prompt starts with `[herdr-fleet task]`: it is how a worker that also
+has this skill knows it is a worker and not the orchestrator.
 `--timeout` requires `--wait`; without `--wait`, omit it (the call returns at
 once). For long tasks, prompt without `--wait` and run
 `herdr agent wait <name> --timeout <ms>` in the background.

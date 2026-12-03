@@ -6,7 +6,7 @@
 reading, creating or editing pages, load the **Pin** skill. Reads are free; every write
 needs the user's approval.
 
-Rules when you are a herdr fleet worker (a task dispatched by Claude):
+Rules when you are a herdr fleet worker (a task starting with `[herdr-fleet task]`, sent by the orchestrator):
 - Only run `pin add`/`pin edit` when your task explicitly says to, and only on files you
   created for that task or paths you were granted.
 - Never run `pin rm` or `pin update`.

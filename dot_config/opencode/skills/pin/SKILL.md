@@ -1,5 +1,5 @@
 ---
-name: Pin
+name: pin
 description: >
   Find, read, create and propose edits to Aike's pages on pin, the self-hosted page
   server on the home Raspberry Pi (reachable over the VPN). Use when the user asks
@@ -89,7 +89,7 @@ Skeleton:
 ```
 
 Components (all in the style guide): `.grid` + `.kv` for label/value facts, tables inside
-`.tablewrap`, `pre` with `<span class="c">` comments, `.note` / `.note.good` / `.warn`,
+`.tablewrap`, `<div class="code"><pre>` (the wrapper carries the corner brackets) with `<span class="c">` comments, `.note` / `.note.good` / `.warn`,
 `.badge` / `.tag` (`.todo`, `.b-ok`, `.priv`), `ol.steps` with `<b>Title</b><span>…</span>`,
 `.pocket` for a closing cheat sheet. Spanish text; code and names as they are.
 Mobile first: short paragraphs, tables of three columns at most.

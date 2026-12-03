@@ -1,5 +1,5 @@
 ---
-name: Sandbox Session
+name: sandbox-session
 description: >
   Filesystem sandbox boundary for agent sessions. Use when starting, continuing, or
   reviewing non-orchestrator agent sessions in the user's own projects, and when subagents are
@@ -65,5 +65,6 @@ description: >
 - Fleet workers get their filesystem scope through task-prompt allowlists, which are the grants
   described here; see the **Herdr Fleet** skill for orchestration and verification.
 - This skill governs non-orchestrator agent sessions in the user's own projects.
-- The Claude orchestrator is **not** under this boundary: it keeps its normal access under
-  Claude Code's permission mode and is the one that issues grants to workers.
+- The herdr orchestrator (the session the user drives directly, on any harness or model) is
+  **not** under this boundary: it keeps its normal access under its own harness's permission
+  mode and is the one that issues grants to workers.
