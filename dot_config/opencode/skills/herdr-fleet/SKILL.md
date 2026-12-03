@@ -5,7 +5,8 @@ description: >
   Codex): dispatch tasks to OpenCode workers (latest OpenAI Terra/Sol, medium; Command
   Code as fallback; zero retention) and verify them. Use when the user asks to offload,
   dispatch, fan out or orchestrate work across panes, or asks about the herd. Workers get
-  only exact granted paths, never secrets; one action per confirmation; never answer
+  only exact granted paths, never secrets; private work only to OpenAI workers, or to
+  Command Code when the user grants it; one action per confirmation; never answer
   trust/permission/usage dialogs.
 ---
 
@@ -51,8 +52,9 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
    specific files/directories, only if:
    - the paths are exact (no `~`, no globs reaching outside the project, no
      parent dirs like `/Users/aike` or `~/git`);
-   - the orchestrator has checked them first and they contain no sensitive or private
-     information (no secrets, tokens, `.env`, personal data, private notes);
+   - the orchestrator has checked them first and they contain no secrets, tokens
+     or `.env`, and no private information unless the user granted private work
+     to that worker for this task (rule 9);
    - the grant is written into the task prompt as an explicit allowlist
      (`You may read/write ONLY: <paths>. Do not access anything else.`) and
      stated read-only vs read-write;
@@ -83,15 +85,29 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
    prompt was never delivered. Read the pane before ever resubmitting.
 8. **Layout gate.** Creating/splitting/closing panes requires approval.
    Leave every pane running unless the user asks for cleanup.
+9. **Private content routing.** Private = WIP or proprietary code, private repos,
+   customer data, unreleased features, personal or business context, private
+   notes: anything the user wouldn't post publicly.
+   - It may go to the orchestrator, to OpenAI workers (`openai/` in OpenCode)
+     and to local/local.
+   - Command Code ZDR workers (`commandcode/…`) get private content only when
+     the user grants it explicitly for that task, naming the task (and the
+     paths, rule 2). Never by default, never on the orchestrator's own
+     initiative, never carried over to another task, and never as a fallback
+     (not after a ChatGPT limit, not on allowance-out). Without that grant,
+     Command Code tasks must be non-private.
+   - Command Code free models (`commandcode-free/…`) and Muse "Contributor"
+     models never get private content, even with a grant.
+   - Secrets and credentials (rule 3) go to no cloud worker of any tier.
 
 ## Tier policy
 
 | Task | Tier |
 |---|---|
-| Non-sensitive mechanics, code, docs, research | **Default: the latest Terra (currently `openai/gpt-6.1-terra`), `medium` reasoning variant** (ChatGPT Go, zero retention), with the OpenAI grant from rule 1. |
+| Mechanics, code, docs, research, private included (rule 9) | **Default: the latest Terra (currently `openai/gpt-6.1-terra`), `medium` reasoning variant** (ChatGPT Go, zero retention), with the OpenAI grant from rule 1. |
 | Harder or security-sensitive code (auth, crypto, access rules, concurrency), design-heavy work | **The latest Sol (currently `openai/gpt-6.2-sol`), `medium`**. The orchestrator picks Terra or Sol per task by fit, without asking, and says which in the dispatch report. |
 | Picking the model | "Latest" = highest version in `opencode models \| grep openai/` (ignore `-fast` variants unless the user asks); recheck at the start of a session and update the "currently" names here when a newer one appears. The `model` in `~/.config/opencode/opencode.jsonc` is the user's own default and may be another model (even a free, non-ZDR one): a new worker opens on it, so always switch it to the chosen Terra/Sol + `medium` and check the status line before the first dispatch. On a ChatGPT usage-limit screen: stop, report the reset time (Atlantic/Canary) and ask before moving the task to Command Code. |
-| Command Code, when the user asks for it or approves it after a ChatGPT limit | `commandcode/deepseek/deepseek-v4.1-flash`; on weekdays 01–04 and 06–10 UTC (DeepSeek peak price) start with `commandcode/xiaomi/mimo-v2.6-flash` instead. Every request carries `x-cmd-zdr: 1`. Workers get the Command Code grant from rule 1. |
+| Command Code, when the user asks for it or approves it after a ChatGPT limit (non-private tasks only, unless the user grants private work for that task: rule 9) | `commandcode/deepseek/deepseek-v4.1-flash`; on weekdays 01–04 and 06–10 UTC (DeepSeek peak price) start with `commandcode/xiaomi/mimo-v2.6-flash` instead. Every request carries `x-cmd-zdr: 1`. Workers get the Command Code grant from rule 1. |
 | Harder task on Command Code, or the cheap model fell short on it | `commandcode/xiaomi/mimo-v2.6-pro` → `commandcode/tencent/hy4-preview` → `commandcode/deepseek/deepseek-v4-pro`; tell the user which one |
 | Hard task the user asked to give to the strongest worker | `commandcode/moonshotai/Kimi-K3.1-Pro`, one task per session (its cached tokens cost ~70x DeepSeek Flash's) |
 | Worker runs out of one **model's** monthly allowance (a limit error that names the model or its allowance, not the plan) | Pre-authorized by the user, no need to ask: the orchestrator switches that worker to the next `commandcode/` model with allowance left, in this order: `deepseek/deepseek-v4.1-flash` → `xiaomi/mimo-v2.6-flash` → `z-ai/glm-5.3-flash` → `minimax/minimax-m3.1-flash` → `tencent/hy4-flash` → `MiniMaxAI/MiniMax-M3` (`/models` in the pane; opencode v2.3+ has no `-m` flag), re-dispatches the task and tells the user which model it moved to and why. |
