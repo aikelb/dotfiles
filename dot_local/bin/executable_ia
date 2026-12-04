@@ -9,6 +9,9 @@
 #                     activos: código y agentes (OpenCode), ~30-40 tok/s, mejor en inglés que en
 #                     español. Sin visión. Piensa como mucho 4096 tokens. ia mellum mtp → con MTP
 #                     (no fue más rápido en ia-bench).
+#   ia minicpm5     → MiniCPM5-15B-A2.5B (en pruebas desde el 4 dic 2026): MoE de OpenBMB con 2,5B
+#                     activos para agentes y código. Q4_K_S (9,1 GB). ia minicpm5 iq4 → IQ4_XS
+#                     (8,6 GB) · ia minicpm5 dspark → con el borrador DSpark oficial (0,86 GB).
 #   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
 #   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
 #                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
@@ -22,7 +25,7 @@
 #                     (code · agent · chat · vision · docs · ocr · voice)
 #   ia list         → ver qué está instalado y cuánto ocupa
 #   ia rm <modelo>  → borrar un modelo o borrador, pide confirmación
-#                     (mellum|ocr|voice, y los descartados: groot|embla|mellum-fast|ornith|inkling|
+#                     (mellum|minicpm5|ocr|voice, y los descartados: groot|embla|mellum-fast|ornith|inkling|
 #                     bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|lfm3-audio|qwen3-tts)
 #   ia stop         → parar todo lo que esté corriendo (también la voz)
 #
@@ -83,6 +86,15 @@ PAT_MELLUM="Mellum2.1-12B-A2.5B-Thinking"   # matches both repos, so ia rm also 
 # bartowski's single-file build (Q4_K_S + MTP head, 8,1 GB). The official JetBrains repo also ships a
 # separate BF16 head (mtp-*.gguf) that llama.cpp fetches and loads on top (+1,8 GB), so it is avoided.
 MELLUM_REPO="bartowski/Mellum2.1-12B-A2.5B-Thinking-MTP-GGUF:Q4_K_S"     # Apache 2.0
+# MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0), in testing since 4 dec 2026. Needs llama.cpp v1.1.1+.
+# Both quants live in the same repo folder, so has_* looks for the file name inside the caches.
+PAT_MINICPM5="MiniCPM5-15B-A2.5B"
+MINICPM5_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"        # 9,1 GB
+MINICPM5_IQ4_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:IQ4_XS"    # 8,6 GB
+# Official DSpark draft (BF16, 0,86 GB). -hf skips it, so it is downloaded by URL into ~/models.
+MINICPM5_DIR="$MODELS/minicpm5"
+MINICPM5_DSPARK_URL="https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF/resolve/main/MiniCPM5-15B-A2.5B-DSpark.gguf"
+MINICPM5_DSPARK_FILE="$MINICPM5_DIR/MiniCPM5-15B-A2.5B-DSpark.gguf"
 # Inkling 2 Mini (Apache 2.0). unsloth's root GGUFs are for Unsloth Desktop and fail in mainline
 # llama.cpp ("tensor 'blk.24.attn_q.weight' not found"); the mainline ones live in Mainline_Support/
 # with a .gguf_file extension that -hf ignores, so `ia` downloads them by URL into ~/models/inkling.
@@ -113,6 +125,8 @@ GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
 
 # Muestreo recomendado para programar (Ornith; Qwopus usa el de Qwen3.5)
 SAMPLING_CODE=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
+# MiniCPM5 model card, thinking mode (general tasks)
+SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 
 # ---------- finalidad de cada modelo (etiquetas) ----------
 # Cambia aquí las etiquetas cuando decidas para qué queda cada modelo.
@@ -124,11 +138,12 @@ SAMPLING_CODE=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
 #   ocr     pasar documentos a texto, muy rápido
 #   voice   leer textos en voz alta (texto a voz)
 ALL_TAGS="code agent chat vision docs ocr voice"
-MODEL_IDS="mellum ocr voice"
+MODEL_IDS="mellum minicpm5 ocr voice"
 
 tags_of() {
   case "$1" in
     mellum)  echo "code agent chat" ;;
+    minicpm5) echo "code agent chat" ;;
     ocr)    echo "ocr docs" ;;
     voice)  echo "voice" ;;
   esac
@@ -137,13 +152,14 @@ tags_of() {
 name_of() {
   case "$1" in
     mellum)  echo "Mellum2.1 12B · MoE 2,5B activos, 64K" ;;
+    minicpm5) echo "MiniCPM5 15B · MoE 2,5B activos, 64K" ;;
     ocr)    echo "Xiaomi-OCR-0" ;;
     voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
   esac
 }
 
 testing_of() {  # modelos que aún están en pruebas
-  case "$1" in *) return 1 ;; esac   # none at the moment
+  case "$1" in minicpm5) return 0 ;; *) return 1 ;; esac
 }
 
 fmt_tags() {
@@ -180,6 +196,7 @@ norm_tag() {  # acepta también los nombres en español: «código», «programa
 installed_id() {
   case "$1" in
     mellum)  has_mellum ;;
+    minicpm5) has_minicpm5 ;;
     ocr)    has_ocr ;;
     voice)  has_voice ;;
   esac
@@ -234,8 +251,23 @@ in_hf_cache() {  # $1 = patrón
   return 1
 }
 
+in_hf_cache_file() {  # $1 = file name pattern, searched inside the caches (not only the top level)
+  local d
+  for d in "${HF_CACHES[@]}"; do
+    [[ -d "$d" ]] || continue
+    if find "$d" -maxdepth 6 -iname "*$1*" ! -iname "*.downloadInProgress" ! -iname "*.incomplete" \
+        ! -iname "*.part" 2>/dev/null | grep -q .; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 has_9b()     { in_hf_cache "$PAT_9B" || [[ -d "$DEMO" ]]; }
 has_mellum()  { in_hf_cache "$PAT_MELLUM"; }
+has_minicpm5()        { in_hf_cache_file "MiniCPM5-15B-A2.5B-Q4_K_S.gguf"; }
+has_minicpm5_iq4()    { in_hf_cache_file "MiniCPM5-15B-A2.5B-IQ4_XS.gguf"; }
+has_minicpm5_dspark() { [[ -f "$MINICPM5_DSPARK_FILE" ]]; }
 has_mellum_fast() { in_hf_cache "$PAT_MELLUM_FAST"; }
 has_inkling() { [[ -f "$INKLING_DIR/$INKLING_FILE" ]]; }
 has_mimo()   { in_hf_cache "$PAT_MIMO"; }
@@ -277,6 +309,9 @@ mark() {  # $1 = función de comprobación, $2 = tamaño aproximado de descarga
 list_installed() {
   echo "Modelos:"
   echo "  mellum  $(mark has_mellum '8,1 GB')   $(fmt_tags mellum)"
+  echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5) (en pruebas)"
+  echo "  minicpm5-iq4 $(mark has_minicpm5_iq4 '8,6 GB')   IQ4_XS (en pruebas)"
+  echo "  minicpm5-dspark $(mark has_minicpm5_dspark '0,9 GB')   borrador DSpark (en pruebas)"
   echo "  ocr     $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
   echo
@@ -380,6 +415,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     mimo)   label="MiMo-V2.6 9B";  collect_cache "$PAT_MIMO" ;;
     bonsai|9b|hermes) label="Bonsai 2 9B y el fork de Prism (~/models/Bonsai-demo)"; collect_cache "$PAT_9B"; add_if_exists "$DEMO" ;;
     mellum)        label="Mellum2.1 12B Thinking";          collect_cache "$PAT_MELLUM" ;;
+    minicpm5)      label="MiniCPM5-15B-A2.5B (todas las cuantizaciones y el borrador DSpark)"; collect_cache "$PAT_MINICPM5"; add_if_exists "$MINICPM5_DIR" ;;
     mellum-fast)   label="Mellum2.1 12B Instruct (descartado)"; collect_cache "$PAT_MELLUM_FAST" ;;
     inkling)       label="Inkling 2 Mini (y su borrador)";  collect_cache "$PAT_INKLING"; add_if_exists "$INKLING_DIR" "$MODELS/drafts" ;;
     ocr)    label="Xiaomi-OCR-0";  collect_cache "$PAT_OCR" ;;
@@ -393,7 +429,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
     lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
     qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [mellum|ocr|voice|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
+    *) echo "Uso: ia rm [mellum|minicpm5|ocr|voice|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
   esac
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
@@ -430,6 +466,7 @@ delete_menu() {
   has_inkling && echo "  13) Inkling 2 Mini"
   has_groot && echo "  14) Groot-19B-A3B (descartado)"
   has_embla && echo "  15) Embla 1 (descartado)"
+  { has_minicpm5 || has_minicpm5_iq4 || has_minicpm5_dspark; } && echo "  16) MiniCPM5 15B (y su borrador)"
   echo "  q) Volver"
   read -r -p "> " opt
   case "$opt" in
@@ -448,6 +485,7 @@ delete_menu() {
     13) delete_model inkling ;;
     14) delete_model groot ;;
     15) delete_model embla ;;
+    16) delete_model minicpm5 ;;
     *) exit 0 ;;
   esac
 }
@@ -545,6 +583,39 @@ run_mellum() {
   IA_NOVISION=1
   has_mellum || echo "↓ Primera vez: descargando Mellum2.1 12B con MTP (~8,1 GB)…"
   serve "Mellum2.1 12B" "$MELLUM_REPO" "$mode" "" "mtp" "${SAMPLING_CODE[@]}"
+}
+
+fetch_file() {  # $1 = URL, $2 = destination; resumable download for files that -hf skips (DSpark drafts)
+  [[ -f "$2" ]] && return 0
+  mkdir -p "$(dirname "$2")"
+  echo "↓ Descargando $(basename "$2")…"
+  if ! curl -fL --retry 3 -C - -o "$2.part" "$1"; then
+    echo "✗ No se pudo descargar $1"
+    exit 1
+  fi
+  mv "$2.part" "$2"
+}
+
+run_minicpm5() {
+  # MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0): MoE 15B, 2,5B active (like Mellum), text only, built
+  # for on-device agents (coding, tools). Thinks by default. In testing since 4 dec 2026.
+  # bartowski's Q4_K_S (9,1 GB) by default; `iq4` = IQ4_XS (8,6 GB) if memory gets tight.
+  # `dspark` adds the official DSpark draft (n=7 as in its card). Same thinking budget as Mellum.
+  CUR_ID=minicpm5
+  local mode="${1:-${IA_SPEC:-none}}" repo="$MINICPM5_REPO" label="MiniCPM5 15B (Q4_K_S)" draft="" have=has_minicpm5
+  case "$mode" in
+    base) mode=none ;;
+    iq4)  repo="$MINICPM5_IQ4_REPO"; label="MiniCPM5 15B (IQ4_XS)"; have=has_minicpm5_iq4; mode=none ;;
+  esac
+  if [[ "$mode" == "dspark" ]]; then
+    fetch_file "$MINICPM5_DSPARK_URL" "$MINICPM5_DSPARK_FILE"
+    draft="$MINICPM5_DSPARK_FILE"
+    IA_SPEC_N="${IA_SPEC_N:-7}"
+  fi
+  IA_THINK="${IA_THINK:-4096}"
+  IA_NOVISION=1
+  "$have" || echo "↓ Primera vez: descargando ${label} (~9 GB)…"
+  serve "$label" "$repo" "$mode" "$draft" "dspark" "${SAMPLING_MINICPM5[@]}"
 }
 
 run_ocr() {
@@ -699,6 +770,7 @@ menu() {
   echo "  1) Mellum2.1 12B   $(mark has_mellum '8,1 GB')   $(fmt_tags mellum)"
   echo "  2) Xiaomi-OCR      $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  3) Voz (Chatterbox) $(mark has_voice '1,2 GB')   $(fmt_tags voice) (puerto $VOICE_PORT)"
+  echo "  4) MiniCPM5 15B    $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5) (en pruebas)"
   echo "  t) ¿Qué uso para…? (modelos por etiqueta)"
   echo "  l) Ver instalados y espacio ocupado"
   echo "  b) Borrar un modelo"
@@ -709,6 +781,7 @@ menu() {
     1) run_mellum ;;
     2) run_ocr ;;
     3) run_voice ;;
+    4) run_minicpm5 ;;
     t|T) by_tag ;;
     l|L) list_installed ;;
     b|B) delete_menu ;;
@@ -719,6 +792,7 @@ menu() {
 
 case "${1:-}" in
   mellum)        run_mellum "${2:-}" ;;
+  minicpm5|minicpm) run_minicpm5 "${2:-}" ;;
   ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia mellum». Para borrarlo del disco: ia rm $1"; exit 1 ;;
   groot)         echo "Groot se descartó el 30 nov 2026 (8,3 tok/s con BigMoeOnEdge); usa «ia mellum». Para borrarlo del disco: ia rm groot"; exit 1 ;;
   embla)         echo "Embla 1 se quitó el 30 nov 2026 (solo chat, sin herramientas); usa «ia mellum». Para borrarlo del disco: ia rm embla"; exit 1 ;;
@@ -732,5 +806,5 @@ case "${1:-}" in
   rm)            delete_model "${2:-}" ;;
   stop)          stop_all; echo "Listo." ;;
   "")            menu ;;
-  *)             echo "Uso: ia [mellum [mtp]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+  *)             echo "Uso: ia [mellum [mtp]|minicpm5 [iq4|dspark]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
 esac
