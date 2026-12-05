@@ -10,8 +10,7 @@
 # Uso:
 #   ia-bench                          → los modelos principales (descarga los que falten)
 #   ia-bench mellum mellum-mtp        → solo esos (variantes incluidas)
-#   ia-bench minicpm5 minicpm5-iq4 minicpm5-dspark mellum --code-runs 3
-#                                     → MiniCPM5 (en pruebas) frente a Mellum
+#   ia-bench minicpm5 mellum --code-runs 3 → MiniCPM5 (en pruebas) frente a Mellum
 #   ia-bench --installed-only         → salta los que no estén descargados
 #   ia-bench --code-runs 3            → repite la prueba de código N veces
 #   ia-bench --max-tokens 4096        → límite de tokens por respuesta (por defecto 8192:
@@ -72,17 +71,13 @@ MODELOS = [
      "ia": ["mellum"], "pruebas": ["texto"], "lista": "mellum", "defecto": True},
     {"nombre": "mellum-mtp", "descripcion": "Mellum2.1 12B-A2.5B con MTP",
      "ia": ["mellum", "mtp"], "pruebas": ["velocidad"], "base": "mellum", "lista": "mellum"},
-    # In testing since 4 dec 2026 (OpenBMB, Apache 2.0)
+    # In testing since 4 dec 2026 (OpenBMB, Apache 2.0); IQ4_XS and DSpark discarded 5 dec 2026
     {"nombre": "minicpm5", "descripcion": "MiniCPM5 15B-A2.5B Q4_K_S (pensar ≤ 4096)",
      "ia": ["minicpm5"], "pruebas": ["texto"], "lista": "minicpm5"},
-    {"nombre": "minicpm5-iq4", "descripcion": "MiniCPM5 15B-A2.5B IQ4_XS (pensar ≤ 4096)",
-     "ia": ["minicpm5", "iq4"], "pruebas": ["texto"], "lista": "minicpm5-iq4"},
-    {"nombre": "minicpm5-dspark", "descripcion": "MiniCPM5 15B-A2.5B Q4_K_S con DSpark (n=7)",
-     "ia": ["minicpm5", "dspark"], "pruebas": ["velocidad"], "base": "minicpm5", "lista": "minicpm5"},
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
 ]
-TAMANOS = {"mellum": 8.1, "minicpm5": 9.1, "minicpm5-iq4": 8.6, "ocr": 0.9}  # GB to download, by `ia list` id
+TAMANOS = {"mellum": 8.1, "minicpm5": 9.1, "ocr": 0.9}  # GB to download, by `ia list` id
 
 # Server processes that `ia` can start (pgrep/pkill -f take an extended regex)
 PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve")
