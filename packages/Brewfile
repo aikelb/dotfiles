@@ -56,7 +56,6 @@ brew "lazydocker"
 
 # ── IA y agentes ─────────────────────────────────────────────
 brew "herdr"             # multiplexor de agentes (+ plugin Ovis: herdr plugin install devswha.ovis)
-cask "codex"
 uv "huggingface-hub"
 npm "reasonix"
 

@@ -1,8 +1,8 @@
 ---
 name: herdr-fleet
 description: >
-  Orchestrate herdr-managed agents from any harness or model (Claude Code, OpenCode,
-  Codex): dispatch tasks to OpenCode workers (latest OpenAI Terra/Sol, medium; Command
+  Orchestrate herdr-managed agents from any harness or model (Claude Code, OpenCode):
+  dispatch tasks to OpenCode workers (latest OpenAI Terra/Sol, medium; Command
   Code as fallback; zero retention) and verify them. Use when the user asks to offload,
   dispatch, fan out or orchestrate work across panes, or asks about the herd. Workers get
   only exact granted paths, never secrets; private work only to OpenAI workers, or to
@@ -13,8 +13,8 @@ description: >
 ## Who is the orchestrator
 
 The orchestrator is the session the user is talking to directly and that loaded
-this skill to dispatch work: it can be any harness (Claude Code, OpenCode,
-Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
+this skill to dispatch work: it can be any harness (Claude Code,
+OpenCode…) on any model the user picked. Nothing in this skill is tied to Claude.
 
 - **Orchestrator:** your current task came from the user, not with the
   `[herdr-fleet task]` marker. You follow the whole skill. Your own pane is
@@ -31,7 +31,7 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
    - **The orchestrator session** (whatever harness and model the user chose
      for it) may read and write the disk as needed for the task, under its own
      harness's permission mode (Claude Code permission mode, OpenCode
-     `permission` config, Codex sandbox/approval policy). No extra per-read
+     `permission` config). No extra per-read
      confirmation is required by this skill. The worker tiers below apply to
      workers only, even when the orchestrator runs the same model.
    - **Command Code workers** (`commandcode/…`, and any other non-OpenAI,
@@ -39,7 +39,7 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
      how readily they try to work around limits. Default is **no filesystem
      access** beyond their task allowlist, as set by the **Sandbox Session**
      skill: exact paths, no shell, no search outside the grant (rule 2).
-   - **OpenAI workers** (latest Terra/Sol, e.g. `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`, and Luna in OpenCode, codex) are trusted
+   - **OpenAI workers** (latest Terra/Sol, e.g. `openai/gpt-6.1-terra`, `openai/gpt-6.2-sol`, and Luna in OpenCode) are trusted
      more on the laptop (user decision, 20/11/2026). Inside the project repo
      they may read, grep, glob and ls freely, except `.env*`, `*.pem` and
      `*.key`; they write only in the folders named in the prompt; shell only
@@ -117,7 +117,7 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
 | Command Code **free** models (`commandcode-free/…`: Glyph Cluster, Flint, Inkling 2 Small) | Not zero-retention: prompts may be retained or used for training. Never a default, never a fallback (not for allowance-out, not when the plan window is hit). Only when the user explicitly allows them in this session or for this launch, and only for non-sensitive content (public code, generic questions, docs with no private data). Say in the dispatch report that a free model was used. |
 | Always, with Command Code | Never buy credits, turn on auto reload or remove the ZDR header. Never use Muse "Contributor" models (e.g. Muse Spark 1.3 Contributor): they train on request data. A `422 cmd_zdr_no_providers` means that model has no ZDR route: pick another, don't work around it. Any other model switch still follows the Dialog gate. |
 | Privacy-critical, no external egress | local/local (whatever model `ia` is serving) — only if the `ia` server (llama.cpp) is up on port 8080; verify before use |
-| ChatGPT Plus: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra), or codex | Retention is disabled on the user's ChatGPT Plus subscription, so it covers all of them (confirmed by the user, 03/12/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
+| ChatGPT Plus: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra) | Retention is disabled on the user's ChatGPT Plus subscription, so it covers all of them (confirmed by the user, 03/12/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
 | `zai-org/GLM-5.3` and other `commandcode/` models not ranked above | Only when the user asks for them |
 | Claude, and any pane the user is driving (including the orchestrator's own, `$HERDR_PANE_ID`) | Never dispatch from this skill. Those panes belong to the user |
 
@@ -226,10 +226,6 @@ tool-call inputs, never whole `data` rows.
 Report what you verified (diff, checks, audit or "no audit"), quoting the
 worker's report where it matters.
 
-### 4. Codex notes
-If a codex pane shows a usage/credit limit banner, do not touch it: report the
-reset time shown and stop.
-
-### 5. Escalate & stop
+### 4. Escalate & stop
 On `blocked`, `unknown`, repeated `timeout`, or cryptic pane output: capture
 `herdr agent get <name>` + last 20 lines, show them, stop.

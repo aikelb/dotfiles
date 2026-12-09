@@ -47,7 +47,6 @@ It tracks the latest nightly build and can be updated with `llama update`.
 | `dot_config/zed`, `dot_config/starship.toml`, `dot_config/git` | Application configurations. |
 | `dot_gitconfig.tmpl` | Git identity and settings, populated from local data at apply time. |
 | `dot_config/herdr`, `dot_config/opencode` | herdr and OpenCode configuration, status hooks and the `herdr-fleet` skill. Ovis can be added with `herdr plugin install devswha.ovis`. |
-| `private_dot_codex` | Codex configuration and a herdr status hook (macOS). |
 | `dot_config/pin/create_private_config.json.tmpl` | pin client configuration. Created only if missing; see the Secrets section. |
 | `dot_local/bin` | macOS scripts: `ia` and `ia-bench` for local models, `picotron-update` and `xcode-clear`; `ovis-pair` works on both OSes. |
 | `docs/` | Notes, including [Picotron setup and carts](docs/picotron.md). |
