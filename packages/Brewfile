@@ -34,8 +34,7 @@ cask "neovide-app"
 # ── Lenguajes y herramientas de build ────────────────────────
 brew "go"
 brew "go-task"           # Taskfiles de ops, home-deals-tracker, recipes
-brew "node"
-brew "pnpm"
+# JS/TS: bun, con su instalador oficial (curl -fsSL https://bun.sh/install | bash), no Homebrew: `bun link` deja pin en ~/.bun/bin
 brew "uv"
 brew "python@3.12"       # ¿siguen haciendo falta tres versiones de Python?
 brew "python@3.14"
@@ -57,7 +56,6 @@ brew "lazydocker"
 # ── IA y agentes ─────────────────────────────────────────────
 brew "herdr"             # multiplexor de agentes (+ plugin Ovis: herdr plugin install devswha.ovis)
 uv "huggingface-hub"
-npm "reasonix"
 
 # ── Multimedia ───────────────────────────────────────────────
 brew "ffmpeg"
