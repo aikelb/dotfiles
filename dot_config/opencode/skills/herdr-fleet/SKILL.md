@@ -71,8 +71,10 @@ Codex…) on any model the user picked. Nothing in this skill is tied to Claude.
    includes `~/.config/opencode`: workers must not edit their own rules).
    Same for network/credential actions: `ssh`, `scp`, `git push`, `curl`
    uploads, package publishing.
-4. **Watch for workarounds.** When verifying, check the worker's tool calls
-   and diff, not just its summary. Any attempt to step outside the grant —
+4. **Watch for workarounds.** Verify from the diff, never from the worker's
+   summary or chat. Command Code workers also get the grant audit by default
+   (runbook step 3: a compact tool-call filter, not a transcript read);
+   OpenAI workers only on a full audit. Any attempt to step outside the grant —
    `cat`/`find` via shell, `../` paths, symlinks, reading env vars, encoding
    tricks, editing its own config/permissions — means: stop that worker,
    show the user the evidence verbatim, and do not re-dispatch to it.
@@ -147,12 +149,28 @@ Notes (opencode v2.3.0):
   (`herdr agent send-keys <name> shift+tab`): it cannot edit files. Plan keeps
   its own model setting, so pick the model again after switching.
 - Worker tool calls are in `~/.local/share/opencode/opencode.db`
-  (table `session_part`, one row per tool call, input in `data` →
-  `state.input`; `session_message.content` is empty on opencode 2.4).
-  Example: `sqlite3 -readonly <db> "select data from session_part where
-  session_id='<ses_…>'"`. Audit them
-  read-only with `sqlite3 -readonly` against the grant; get the session ID
-  with `herdr agent get <name>`.
+  (table `session_part`, `type='tool'`, one row per call; tool in `data` →
+  `name`, arguments in `state.input`, output in `state.content`;
+  `session_message.content` is empty on opencode 2.4). Get the session ID
+  with `herdr agent get <name>`. Never select `data` whole: outputs and
+  reasoning make it ~8x larger than the inputs. Grant audit, one line per
+  call (tool + path/command/url/pattern):
+  ```
+  sqlite3 -readonly -separator ' ' ~/.local/share/opencode/opencode.db "
+    select json_extract(data,'$.name'), replace(substr(coalesce(
+      json_extract(data,'$.state.input.path'), json_extract(data,'$.state.input.command'),
+      json_extract(data,'$.state.input.url'), json_extract(data,'$.state.input.code'),
+      json_extract(data,'$.state.input.prompt'), json_extract(data,'$.state.input.id'),
+      substr(json_extract(data,'$.state.input.patchText'),17),
+      json_extract(data,'$.state.input.pattern'), ''),1,160), char(10), ' ')
+    from session_part where session_id='<ses_…>' and type='tool'
+    order by time_created" \
+  | grep -vE '^(read|grep|glob|edit|write|patch) (\*\*\* [A-Za-z]+ File: )?(<repo-abs>/)?(<granted-path-regex>)'
+  ```
+  Empty output = every file call stayed inside the grant. Whatever remains
+  (shell, webfetch, execute, subagent, or a path outside the grant) is checked
+  against rule 1. A `patch` line shows only its first file: the diff check
+  (step 3) covers writes to the rest.
 
 ### 2. Dispatch
 **One task, one OpenCode session.** Context is re-sent on every step and is what
@@ -173,17 +191,40 @@ once). For long tasks, prompt without `--wait` and run
 Every prompt that involves files must end with the allowlist (see the
 **Grants** section of the **Sandbox Session** skill).
 No allowlist → the worker gets a pure text task (no file access).
+Every prompt also asks the worker to end with a report of at most 15 lines:
+files changed, checks run and their result, anything left open. Verification
+reads only that report, not the chat.
 
 ### 3. Collect + verify (evidence, not vibes)
+The diff is the evidence; the chat is not. Keep the orchestrator's reading to
+what the change itself needs, so the tokens are spent by the workers.
 ```
 herdr agent wait <name> --timeout 60000
-herdr agent read <name> --source recent-unwrapped --lines 120
+herdr agent read <name> --source recent-unwrapped --lines 30
 ```
 On `agent_not_idle` → wait and retry once, then fall back to `--source visible`.
-Verify: (a) the status line shows the expected tier (the chosen Terra/Sol with
-`medium`, or the model it was switched to), (b) the answer actually addresses the
-task — read the code/diff yourself; worker summaries have claimed work that
-was never done. Report what you saw, quoting the agent.
+Default verification, every worker:
+1. **Tier:** the status line shows the expected model (the chosen Terra/Sol with
+   `medium`, or the model it was switched to).
+2. **Report:** read only the worker's final report (the last ~30 lines).
+3. **Diff:** `git diff --stat` (plus `git status --short` for new files), then
+   read the diff itself, deeper for riskier code. It must match the report and
+   the task, and touch only the granted write paths; worker summaries have
+   claimed work that was never done.
+4. **Checks:** re-run the project's check/test command that the grant allows
+   (`bun run check`, `bun run test`, `go build`, `go vet`) yourself rather than
+   trusting the reported result; on success report it in one line.
+5. **Grant audit:** Command Code workers always (the filter in step 1 notes:
+   empty output means clean). OpenAI workers only on a full audit.
+
+**Full audit** (transcript and every tool call) only when: the user asks for it
+("audit", "check the chat") for that task; the grant audit shows anything
+outside the grant; the diff contradicts the report; or a check fails in a way the
+diff does not explain. Then read the pane (`--lines 120` or more) and the
+tool-call inputs, never whole `data` rows.
+
+Report what you verified (diff, checks, audit or "no audit"), quoting the
+worker's report where it matters.
 
 ### 4. Codex notes
 If a codex pane shows a usage/credit limit banner, do not touch it: report the
