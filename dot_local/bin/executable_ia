@@ -5,13 +5,9 @@
 #
 # Uso:
 #   ia              → menú (marca qué modelos están instalados)
-#   ia mellum       → Mellum2.1 12B: el modelo principal desde el 23 nov 2026. MoE con 2,5B
-#                     activos: código y agentes (OpenCode), ~30-40 tok/s, mejor en inglés que en
-#                     español. Sin visión. Piensa como mucho 4096 tokens. ia mellum mtp → con MTP
-#                     (no fue más rápido en ia-bench).
-#   ia minicpm5     → MiniCPM5-15B-A2.5B (en pruebas desde el 4 dic 2026): MoE de OpenBMB con 2,5B
-#                     activos para agentes y código, Q4_K_S (9,1 GB). Igual de fiable que Mellum en
-#                     ia-bench, pero ~34 tok/s frente a 44; mejor en español.
+#   ia minicpm5     → MiniCPM5-15B-A2.5B: el modelo principal desde el 10 dic 2026 (sustituye a
+#                     Mellum). MoE de OpenBMB con 2,5B activos para agentes y código (OpenCode),
+#                     Q4_K_S (9,1 GB), ~34 tok/s, buen español. Sin visión. Piensa como mucho 4096.
 #   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
 #   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
 #                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
@@ -25,8 +21,9 @@
 #                     (code · agent · chat · vision · docs · ocr · voice)
 #   ia list         → ver qué está instalado y cuánto ocupa
 #   ia rm <modelo>  → borrar un modelo o borrador, pide confirmación
-#                     (mellum|minicpm5|ocr|voice, y los descartados: minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|
-#                     bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|lfm3-audio|qwen3-tts)
+#                     (minicpm5|ocr|voice, y los retirados: mellum|minicpm5-iq4|minicpm5-dspark|
+#                     groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|
+#                     lfm3-audio|qwen3-tts)
 #   ia stop         → parar todo lo que esté corriendo (también la voz)
 #
 # Modelos descartados (para la revisión de modelos, ver ~/git/ops/docs/revision-modelos.md):
@@ -39,14 +36,17 @@
 #     el borrador DSpark frenaba (×0,74, 39 % de aceptación).
 #   Groot-19B-A3B con BigMoeOnEdge (30 nov 2026): acertó todo, pero a 8,3 tok/s en el M4 Air
 #     (todo en la CPU y la caché de expertos encogiéndose por falta de memoria).
+#   Mellum2.1 12B Thinking (10 dic 2026): fue el principal desde el 23 nov (44 tok/s, código 7/7),
+#     pero flojo en español; se retira en favor de MiniCPM5 hasta que haya algo mejor.
+#   Nanbeige4.3-3B (10 dic 2026): con bucle (lee los pesos dos veces por token): 14 tok/s, prompt a
+#     84 tok/s, código 48 sobre 100 y 8,3 GB por la caché KV duplicada; su borrador DFlash2, ×1,26.
 #
 # Variables opcionales:
 #   IA_CTX=32768 ia ocr    → cambiar el contexto
 #   IA_PORT=8081 ia ocr    → cambiar el puerto (por defecto 8080)
-#   IA_KV=q4_0 ia mellum   → caché KV más pequeña si va justo de memoria (por defecto q8_0)
-#   IA_SPEC=mtp ia mellum → lo mismo que el segundo argumento
-#   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2 por defecto)
-#   IA_THINK=8192 ia mellum → límite de tokens pensando (4096 por defecto; -1 = sin límite)
+#   IA_KV=q4_0 ia minicpm5 → caché KV más pequeña si va justo de memoria (por defecto q8_0)
+#   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2, dflash: 8, dflash2: 7 por defecto)
+#   IA_THINK=8192 ia minicpm5 → límite de tokens pensando (4096 por defecto; -1 = sin límite)
 #   IA_SERVER=/ruta ia …   → usar otro llama-server en vez de «llama serve»
 #   IA_YES=1 ia …          → no preguntar nada (lo usa ia-bench)
 #   IA_VOICE_PORT=8091     → puerto de la voz (por defecto 8090)
@@ -84,11 +84,9 @@ QWOPUS_REPO="Jackrong/Qwopus3-5-9B-Coder-Flash-GGUF:Q4_K_M"            # Apache 
 
 # Discarded 26 nov 2026 (code 19/100 without reasoning); kept so `ia rm mellum-fast` can clear it
 PAT_MELLUM_FAST="Mellum2.1-12B-A2.5B-Instruct"
+# Mellum2.1 Thinking: main model 23 nov - 10 dec 2026, retired in favour of MiniCPM5; kept for ia rm
 PAT_MELLUM="Mellum2.1-12B-A2.5B-Thinking"   # matches both repos, so ia rm also clears the old download
-# bartowski's single-file build (Q4_K_S + MTP head, 8,1 GB). The official JetBrains repo also ships a
-# separate BF16 head (mtp-*.gguf) that llama.cpp fetches and loads on top (+1,8 GB), so it is avoided.
-MELLUM_REPO="bartowski/Mellum2.1-12B-A2.5B-Thinking-MTP-GGUF:Q4_K_S"     # Apache 2.0
-# MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0), in testing since 4 dec 2026. Needs llama.cpp v1.1.1+.
+# MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0), main model since 10 dec 2026. Needs llama.cpp v1.1.1+.
 # Both quants live in the same repo folder, so has_* looks for the file name inside the caches.
 PAT_MINICPM5="MiniCPM5-15B-A2.5B"
 MINICPM5_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"        # 9,1 GB
@@ -124,8 +122,6 @@ EMBLA_DIR="$MODELS/embla-metal"
 GROOT_DIR="$MODELS/groot"
 GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
 
-# Muestreo recomendado para programar (Ornith; Qwopus usa el de Qwen3.5)
-SAMPLING_CODE=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
 # MiniCPM5 model card, thinking mode (general tasks)
 SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 
@@ -139,11 +135,10 @@ SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 #   ocr     pasar documentos a texto, muy rápido
 #   voice   leer textos en voz alta (texto a voz)
 ALL_TAGS="code agent chat vision docs ocr voice"
-MODEL_IDS="mellum minicpm5 ocr voice"
+MODEL_IDS="minicpm5 ocr voice"
 
 tags_of() {
   case "$1" in
-    mellum)  echo "code agent chat" ;;
     minicpm5) echo "code agent chat" ;;
     ocr)    echo "ocr docs" ;;
     voice)  echo "voice" ;;
@@ -152,7 +147,6 @@ tags_of() {
 
 name_of() {
   case "$1" in
-    mellum)  echo "Mellum2.1 12B · MoE 2,5B activos, 64K" ;;
     minicpm5) echo "MiniCPM5 15B · MoE 2,5B activos, 64K" ;;
     ocr)    echo "Xiaomi-OCR-0" ;;
     voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
@@ -160,7 +154,7 @@ name_of() {
 }
 
 testing_of() {  # modelos que aún están en pruebas
-  case "$1" in minicpm5) return 0 ;; *) return 1 ;; esac
+  case "$1" in *) return 1 ;; esac   # none right now
 }
 
 fmt_tags() {
@@ -196,7 +190,6 @@ norm_tag() {  # acepta también los nombres en español: «código», «programa
 
 installed_id() {
   case "$1" in
-    mellum)  has_mellum ;;
     minicpm5) has_minicpm5 ;;
     ocr)    has_ocr ;;
     voice)  has_voice ;;
@@ -287,6 +280,7 @@ has_qwen3tts()      { in_hf_cache "$PAT_QWEN3TTS"; }
 old_installed() {
   case "$1" in
     mimo)          has_mimo ;;
+    mellum)        has_mellum ;;
     mellum-fast)   has_mellum_fast ;;
     minicpm5-iq4)  has_minicpm5_iq4 ;;
     minicpm5-dspark) has_minicpm5_dspark ;;
@@ -311,18 +305,17 @@ mark() {  # $1 = función de comprobación, $2 = tamaño aproximado de descarga
 
 list_installed() {
   echo "Modelos:"
-  echo "  mellum  $(mark has_mellum '8,1 GB')   $(fmt_tags mellum)"
-  echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5) (en pruebas)"
+  echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
   echo "  ocr     $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
   echo
   # Descartados en ia-bench (9 nov 2026): solo salen si siguen en disco, para borrarlos con ia rm
   local old="" id
-  for id in minicpm5-iq4 minicpm5-dspark groot embla mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
+  for id in mellum minicpm5-iq4 minicpm5-dspark groot embla mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
     if old_installed "$id"; then old="$old $id"; fi
   done
   if [[ -n "$old" ]]; then
-    echo "Descartados que siguen en disco (ia rm <nombre> para borrarlos):"
+    echo "Retirados que siguen en disco (ia rm <nombre> para borrarlos):"
     for id in $old; do echo "  $id"; done
     echo
   fi
@@ -429,7 +422,7 @@ delete_model() {  # $1 = mimo|9b|ocr
   case "$1" in
     mimo)   label="MiMo-V2.6 9B";  collect_cache "$PAT_MIMO" ;;
     bonsai|9b|hermes) label="Bonsai 2 9B y el fork de Prism (~/models/Bonsai-demo)"; collect_cache "$PAT_9B"; add_if_exists "$DEMO" ;;
-    mellum)        label="Mellum2.1 12B Thinking";          collect_cache "$PAT_MELLUM" ;;
+    mellum)        label="Mellum2.1 12B Thinking (retirado el 10 dic 2026)"; collect_cache "$PAT_MELLUM" ;;
     minicpm5)      label="MiniCPM5-15B-A2.5B (todas las cuantizaciones y el borrador DSpark)"; collect_cache "$PAT_MINICPM5"; add_if_exists "$MINICPM5_DIR" ;;
     minicpm5-iq4)  label="MiniCPM5 IQ4_XS (descartado; el Q4_K_S se conserva)"; collect_cache_files "$PAT_MINICPM5_IQ4" ;;
     minicpm5-dspark) label="borrador DSpark de MiniCPM5 (descartado)"; add_if_exists "$MINICPM5_DIR" ;;
@@ -446,7 +439,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
     lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
     qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [mellum|minicpm5|ocr|voice|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
+    *) echo "Uso: ia rm [minicpm5|ocr|voice|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
   esac
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
@@ -479,7 +472,7 @@ delete_menu() {
   has_voice && echo "  9) Chatterbox (voz)"
   has_lfm3a && echo "  10) LFM3-Audio 2B (voz descartada)"
   has_qwen3tts && echo "  11) Qwen3-TTS 1.7B (voz descartada)"
-  has_mellum && echo "  12) Mellum2.1 12B"
+  has_mellum && echo "  12) Mellum2.1 12B (retirado)"
   has_inkling && echo "  13) Inkling 2 Mini"
   has_groot && echo "  14) Groot-19B-A3B (descartado)"
   has_embla && echo "  15) Embla 1 (descartado)"
@@ -524,7 +517,7 @@ check_spec() {  # $1 = tipo de --spec-type
   fi
 }
 
-spec_args() {  # $1 = modo (vacío|none|mtp|dflash|dspark|ngram), $2 = repo del borrador, $3 = modos válidos
+spec_args() {  # $1 = modo (vacío|none|mtp|dflash|dflash2|dspark|ngram), $2 = repo del borrador, $3 = modos válidos
   SPEC=(); SPEC_LABEL=""
   local mode="$1" draft="$2" ok=" $3 "
   case "$mode" in ""|none) return 0 ;; esac
@@ -541,6 +534,10 @@ spec_args() {  # $1 = modo (vacío|none|mtp|dflash|dspark|ngram), $2 = repo del 
       check_spec draft-dflash
       SPEC=(-hfd "$draft" --spec-type draft-dflash --spec-draft-n-max "${IA_SPEC_N:-8}")
       SPEC_LABEL="DFlash (n=${IA_SPEC_N:-8})" ;;
+    dflash2)
+      check_spec draft-dflash2
+      SPEC=(-hfd "$draft" --spec-type draft-dflash2 --spec-draft-n-max "${IA_SPEC_N:-7}")
+      SPEC_LABEL="DFlash2 (n=${IA_SPEC_N:-7})" ;;
     dspark)
       check_spec draft-dspark
       if [[ -f "$draft" ]]; then SPEC=(--spec-draft-model "$draft"); else SPEC=(-hfd "$draft"); fi
@@ -588,29 +585,11 @@ serve() {
 
 # ---------- lanzar ----------
 
-run_mellum() {
-  # Mellum2.1 Thinking (JetBrains, Apache 2.0): MoE 12B, 2,5B active, trained for agentic coding.
-  # One file holds Q4_K_S and the MTP head (8,1 GB), so `base` reuses it without the head.
-  # No vision. Sampling from the model card. Main model since 23 nov 2026 (ia-bench: code 7/7 with
-  # 8192 tokens, ~31-36 tok/s, 2× Ornith). MTP gave no speed-up (×0,99), so it is off by default.
-  # With 2048 thinking tokens one code attempt ran out of budget, hence 4096.
-  CUR_ID=mellum
-  local mode="${1:-${IA_SPEC:-none}}"
-  if [[ "$mode" == "fast" ]]; then
-    echo "«ia mellum fast» (Mellum2.1 Instruct) se descartó el 26 nov 2026: falla el código. Para borrarlo: ia rm mellum-fast"; exit 1
-  fi
-  if [[ "$mode" == "base" ]]; then mode=none; fi
-  IA_THINK="${IA_THINK:-4096}"
-  IA_NOVISION=1
-  has_mellum || echo "↓ Primera vez: descargando Mellum2.1 12B con MTP (~8,1 GB)…"
-  serve "Mellum2.1 12B" "$MELLUM_REPO" "$mode" "" "mtp" "${SAMPLING_CODE[@]}"
-}
-
 run_minicpm5() {
-  # MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0): MoE 15B, 2,5B active (like Mellum), text only, built
-  # for on-device agents (coding, tools). Thinks by default. In testing since 4 dec 2026.
+  # MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0): MoE 15B, 2,5B active, text only, built for on-device
+  # agents (coding, tools). Thinks by default. Main model since 10 dec 2026 (replaces Mellum).
   # ia-bench 5 dec: everything at 100 like Mellum, ~34 tok/s vs 44, 9,3 GB; better Spanish.
-  # bartowski's Q4_K_S. Sampling from the model card (thinking mode). Same thinking budget as Mellum.
+  # bartowski's Q4_K_S. Sampling from the model card (thinking mode). Thinks up to 4096 tokens.
   CUR_ID=minicpm5
   local mode="${1:-none}"
   case "$mode" in
@@ -773,10 +752,9 @@ say_text() {  # ia say [-v voice] "text"  ·  pbpaste | ia say [-v voice]
 
 menu() {
   echo "¿Qué hago?"
-  echo "  1) Mellum2.1 12B   $(mark has_mellum '8,1 GB')   $(fmt_tags mellum)"
+  echo "  1) MiniCPM5 15B    $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
   echo "  2) Xiaomi-OCR      $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  3) Voz (Chatterbox) $(mark has_voice '1,2 GB')   $(fmt_tags voice) (puerto $VOICE_PORT)"
-  echo "  4) MiniCPM5 15B    $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5) (en pruebas)"
   echo "  t) ¿Qué uso para…? (modelos por etiqueta)"
   echo "  l) Ver instalados y espacio ocupado"
   echo "  b) Borrar un modelo"
@@ -784,10 +762,9 @@ menu() {
   echo "  q) Salir"
   read -r -p "> " opt
   case "$opt" in
-    1) run_mellum ;;
+    1) run_minicpm5 ;;
     2) run_ocr ;;
     3) run_voice ;;
-    4) run_minicpm5 ;;
     t|T) by_tag ;;
     l|L) list_installed ;;
     b|B) delete_menu ;;
@@ -797,20 +774,21 @@ menu() {
 }
 
 case "${1:-}" in
-  mellum)        run_mellum "${2:-}" ;;
   minicpm5|minicpm) run_minicpm5 "${2:-}" ;;
-  ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia mellum». Para borrarlo del disco: ia rm $1"; exit 1 ;;
-  groot)         echo "Groot se descartó el 30 nov 2026 (8,3 tok/s con BigMoeOnEdge); usa «ia mellum». Para borrarlo del disco: ia rm groot"; exit 1 ;;
-  embla)         echo "Embla 1 se quitó el 30 nov 2026 (solo chat, sin herramientas); usa «ia mellum». Para borrarlo del disco: ia rm embla"; exit 1 ;;
+  nanbeige)      echo "Nanbeige4.3-3B se descartó el 10 dic 2026 (lento y código 48 sobre 100); usa «ia minicpm5»."; exit 1 ;;
+  mellum)        echo "Mellum se retiró el 10 dic 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm mellum"; exit 1 ;;
+  ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm $1"; exit 1 ;;
+  groot)         echo "Groot se descartó el 30 nov 2026 (8,3 tok/s con BigMoeOnEdge); usa «ia minicpm5». Para borrarlo del disco: ia rm groot"; exit 1 ;;
+  embla)         echo "Embla 1 se quitó el 30 nov 2026 (solo chat, sin herramientas); usa «ia minicpm5». Para borrarlo del disco: ia rm embla"; exit 1 ;;
   voice|voz)     case "${2:-}" in stop) stop_voice; echo "Listo." ;; list) list_voices ;; *) run_voice ;; esac ;;
   say)           shift; say_text ${@+"$@"} ;;
-  mimo|qwopus)   echo "«$1» se descartó en ia-bench (9 nov 2026); usa «ia mellum». Para borrarlo: ia rm $1"; exit 1 ;;
-  hermes|agent|9b) echo "Bonsai (ia $1) se quitó el 23 nov 2026; usa «ia mellum». Para borrarlo del disco: ia rm bonsai"; exit 1 ;;
+  mimo|qwopus)   echo "«$1» se descartó en ia-bench (9 nov 2026); usa «ia minicpm5». Para borrarlo: ia rm $1"; exit 1 ;;
+  hermes|agent|9b) echo "Bonsai (ia $1) se quitó el 23 nov 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm bonsai"; exit 1 ;;
   ocr|ocrx)      run_ocr ;;
   tags|tag|for)  by_tag "${2:-}" ;;
   list)          list_installed ;;
   rm)            delete_model "${2:-}" ;;
   stop)          stop_all; echo "Listo." ;;
   "")            menu ;;
-  *)             echo "Uso: ia [mellum [mtp]|minicpm5|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+  *)             echo "Uso: ia [minicpm5|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
 esac

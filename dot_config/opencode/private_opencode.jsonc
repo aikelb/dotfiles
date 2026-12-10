@@ -79,13 +79,6 @@
             "output": 32768
           }
         },
-        "moonshotai/Kimi-K2.7-Code": {
-          "name": "Kimi K2.7 Code",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          }
-        },
         "deepseek/deepseek-v4-pro": {
           "name": "DeepSeek V4 Pro",
           "limit": {
@@ -100,22 +93,8 @@
             "output": 32768
           }
         },
-        "inclusionai/ling-3.1-flash": {
-          "name": "Ling 3.1 Flash",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          }
-        },
         "MiniMaxAI/MiniMax-M3": {
           "name": "MiniMax M3",
-          "limit": {
-            "context": 131072,
-            "output": 32768
-          }
-        },
-        "Qwen/Qwen4-Max": {
-          "name": "Qwen4 Max",
           "limit": {
             "context": 131072,
             "output": 32768
@@ -128,8 +107,8 @@
             "output": 32768
           }
         },
-        "ornith/ornith-1.5-122b": {
-          "name": "Ornith 1.5 122B",
+        "meta/muse-ember-1.1": {
+          "name": "Muse Ember 1.1",
           "limit": {
             "context": 131072,
             "output": 32768
