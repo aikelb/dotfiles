@@ -2,7 +2,9 @@
      create_: chezmoi only writes it when it's missing, so gopass isn't asked on every
      diff/apply. To refresh it (new token or server): delete ~/.config/pin/config.json
      and run chezmoi apply. */ -}}
-{{- if lookPath "gopass" -}}
+{{- /* Also skipped until gopass has a store (a fresh machine has gopass installed by the package
+     script but not set up yet; calling it then would abort the whole apply). */ -}}
+{{- if and (lookPath "gopass") (stat (joinPath .chezmoi.homeDir ".config/gopass/config")) -}}
 {
   "remote": "http://10.48.237.1:4321",
   "token": "{{ gopass "ops/dot/pin-token" }}"

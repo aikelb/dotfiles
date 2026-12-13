@@ -16,9 +16,11 @@ chezmoi init --apply --ssh aikelb/dotfiles
 On **Omarchy**, most of the tools are already included; this adds my personal layer:
 
 ```sh
-sudo pacman -S chezmoi
-chezmoi init --apply --ssh aikelb/dotfiles
+omarchy pkg add chezmoi
+chezmoi init --apply aikelb/dotfiles
 ```
+
+Without `--ssh` it clones over HTTPS, so a new machine needs no GitHub key just to apply; edits are pushed from the Mac.
 
 The first apply installs the package list for the current OS, then writes the configurations.
 
@@ -37,6 +39,17 @@ curl -LsSf https://llama.app/install.sh | sh
 It installs a single `llama` binary in `~/.local/bin`; use `llama serve` instead of `llama-server`.
 It tracks the latest nightly build and can be updated with `llama update`.
 
+On an Omarchy machine with an NVIDIA GPU, `ia` uses llama.cpp built from source with CUDA in `~/llama.cpp` instead (`89` is the RTX 40 series architecture):
+
+```sh
+omarchy pkg add cuda cmake git base-devel
+git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
+cmake -S ~/llama.cpp -B ~/llama.cpp/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DCMAKE_BUILD_TYPE=Release
+cmake --build ~/llama.cpp/build --config Release -j 6
+```
+
+`ia update` pulls and rebuilds it. After a system update that changes the NVIDIA driver, reboot before using the GPU.
+
 ## What's here
 
 | Path | What |
@@ -48,7 +61,7 @@ It tracks the latest nightly build and can be updated with `llama update`.
 | `dot_gitconfig.tmpl` | Git identity and settings, populated from local data at apply time. |
 | `dot_config/herdr`, `dot_config/opencode` | herdr and OpenCode configuration, status hooks and the `herdr-fleet` skill. Ovis can be added with `herdr plugin install devswha.ovis`. |
 | `dot_config/pin/create_private_config.json.tmpl` | pin client configuration. Created only if missing; see the Secrets section. |
-| `dot_local/bin` | macOS scripts: `ia` and `ia-bench` for local models, `picotron-update` and `xcode-clear`; `ovis-pair` works on both OSes. |
+| `dot_local/bin` | `ia` and `ia-bench` for local models (macOS and Omarchy), `ovis-pair` (both OSes), and the macOS-only `picotron-update` and `xcode-clear`. |
 | `docs/` | Notes, including [Picotron setup and carts](docs/picotron.md). |
 | `content/` | Wallpapers kept in the repository, not deployed. |
 | `archive/windows` | Previous PowerShell setup, not deployed. |

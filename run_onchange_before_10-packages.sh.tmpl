@@ -11,7 +11,15 @@ brew bundle --no-upgrade --file="{{ .chezmoi.sourceDir }}/packages/Brewfile"
 {{- else if eq .chezmoi.os "linux" -}}
 # arch.txt hash: {{ include "packages/arch.txt" | sha256sum }}
 if command -v yay >/dev/null; then
-  grep -vE '^\s*(#|$)' "{{ .chezmoi.sourceDir }}/packages/arch.txt" | yay -S --needed --noconfirm -
+  # One package at a time: an AUR package that fails to build (Picotron needs its own download,
+  # for example) must not abort the whole apply. Failures are listed at the end.
+  failed=()
+  while read -r pkg; do
+    yay -S --needed --noconfirm "$pkg" </dev/null || failed+=("$pkg")
+  done < <(grep -vE '^\s*(#|$)' "{{ .chezmoi.sourceDir }}/packages/arch.txt")
+  if [ "${#failed[@]}" -gt 0 ]; then
+    echo "Packages that failed to install (retry by hand with yay -S): ${failed[*]}" >&2
+  fi
 else
   echo "yay not found, skipping packages" >&2
 fi
