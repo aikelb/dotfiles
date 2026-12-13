@@ -8,6 +8,10 @@
 #   ia minicpm5     → MiniCPM5-15B-A2.5B: el modelo principal desde el 10 dic 2026 (sustituye a
 #                     Mellum). MoE de OpenBMB con 2,5B activos para agentes y código (OpenCode),
 #                     Q4_K_S (9,1 GB), ~34 tok/s, buen español. Sin visión. Piensa como mucho 4096.
+#   ia qwen4        → Qwen4-35B-A3B (solo en voxel, el PC con la RTX 4060; en pruebas desde el 13 dic
+#                     2026): MoE de Qwen con 3B activos, UD-IQ4_XS de Unsloth (32 GB con la tabla PLE).
+#                     Lo común va a la gráfica y los expertos de casi todas las capas a la RAM.
+#                     Con MTP por defecto (~37 tok/s). ia qwen4 base → sin MTP.
 #   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
 #   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
 #                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
@@ -25,6 +29,9 @@
 #                     groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|
 #                     lfm3-audio|qwen3-tts)
 #   ia stop         → parar todo lo que esté corriendo (también la voz)
+#   ia update       → actualizar llama.cpp (macOS: llama update; Linux: git pull y recompilar ~/llama.cpp)
+#
+# En Linux (voxel, Omarchy) llama.cpp se compila con CUDA en ~/llama.cpp y se usa su llama-server.
 #
 # Modelos descartados (para la revisión de modelos, ver ~/git/ops/docs/revision-modelos.md):
 #   Ornith-1.5 9B (23 nov 2026): bueno, pero pesado y lento para OpenCode (~15 tok/s).
@@ -48,6 +55,7 @@
 #   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2, dflash: 8, dflash2: 7 por defecto)
 #   IA_THINK=8192 ia minicpm5 → límite de tokens pensando (4096 por defecto; -1 = sin límite)
 #   IA_SERVER=/ruta ia …   → usar otro llama-server en vez de «llama serve»
+#   IA_CPU_MOE=37 ia qwen4 → capas con los expertos en la RAM (36 por defecto; súbelo si falta VRAM)
 #   IA_YES=1 ia …          → no preguntar nada (lo usa ia-bench)
 #   IA_VOICE_PORT=8091     → puerto de la voz (por defecto 8090)
 #   IA_VOICE_REF=~/x.wav   → voz de referencia para clonar (por defecto ~/models/voices/ibai.wav)
@@ -59,6 +67,8 @@ CTX="${IA_CTX:-16384}"
 MODELS="$HOME/models"
 DEMO="$MODELS/Bonsai-demo"          # Prism fork for Bonsai; discarded 23 nov 2026, only kept so `ia rm bonsai` can delete it
 LLAMA_BIN="$(command -v llama || echo "$HOME/.local/bin/llama")"  # llama.cpp normal (llama.app; «llama serve» = llama-server)
+LLAMA_SRC="$HOME/llama.cpp"                                        # Linux: llama.cpp built from source with CUDA
+IS_LINUX=""; [[ "$(uname -s)" == "Linux" ]] && IS_LINUX=1
 
 # Los que se bajan con -hf quedan en una de estas cachés
 HF_CACHES=("$HOME/.cache/huggingface/hub" "$HOME/Library/Caches/llama.cpp")
@@ -94,6 +104,12 @@ MINICPM5_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"        # 9,1 GB
 PAT_MINICPM5_IQ4="MiniCPM5-15B-A2.5B-IQ4_XS"
 MINICPM5_DIR="$MODELS/minicpm5"
 MINICPM5_DSPARK_FILE="$MINICPM5_DIR/MiniCPM5-15B-A2.5B-DSpark.gguf"
+# Qwen4-35B-A3B (Qwen, Apache 2.0), only on voxel (RTX 4060 8 GB + 31 GB RAM), in testing since 13 dec
+# 2026. Unsloth's UD-IQ4_XS comes in two parts: the model (20,5 GB) and the PLE n-gram table (11,5 GB).
+# llama-bench on voxel: prompt 950 tok/s at 8K with -ub 2048, generation ~33 tok/s, ~37 with MTP.
+PAT_QWEN4="unsloth--Qwen4-35B-A3B-GGUF"
+QWEN4_FILE="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+QWEN4_REPO="unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 # Inkling 2 Mini (Apache 2.0). unsloth's root GGUFs are for Unsloth Desktop and fail in mainline
 # llama.cpp ("tensor 'blk.24.attn_q.weight' not found"); the mainline ones live in Mainline_Support/
 # with a .gguf_file extension that -hf ignores, so `ia` downloads them by URL into ~/models/inkling.
@@ -122,6 +138,8 @@ EMBLA_DIR="$MODELS/embla-metal"
 GROOT_DIR="$MODELS/groot"
 GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
 
+# Qwen4 model card, thinking mode
+SAMPLING_QWEN4=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
 # MiniCPM5 model card, thinking mode (general tasks)
 SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 
@@ -136,10 +154,12 @@ SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 #   voice   leer textos en voz alta (texto a voz)
 ALL_TAGS="code agent chat vision docs ocr voice"
 MODEL_IDS="minicpm5 ocr voice"
+[[ -n "$IS_LINUX" ]] && MODEL_IDS="qwen4 $MODEL_IDS"
 
 tags_of() {
   case "$1" in
     minicpm5) echo "code agent chat" ;;
+    qwen4)  echo "code agent chat" ;;
     ocr)    echo "ocr docs" ;;
     voice)  echo "voice" ;;
   esac
@@ -148,13 +168,14 @@ tags_of() {
 name_of() {
   case "$1" in
     minicpm5) echo "MiniCPM5 15B · MoE 2,5B activos, 64K" ;;
+    qwen4)  echo "Qwen4 35B · MoE 3B activos, expertos en la RAM, 32K" ;;
     ocr)    echo "Xiaomi-OCR-0" ;;
     voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
   esac
 }
 
 testing_of() {  # modelos que aún están en pruebas
-  case "$1" in *) return 1 ;; esac   # none right now
+  case "$1" in qwen4) return 0 ;; *) return 1 ;; esac
 }
 
 fmt_tags() {
@@ -191,6 +212,7 @@ norm_tag() {  # acepta también los nombres en español: «código», «programa
 installed_id() {
   case "$1" in
     minicpm5) has_minicpm5 ;;
+    qwen4)  has_qwen4 ;;
     ocr)    has_ocr ;;
     voice)  has_voice ;;
   esac
@@ -227,10 +249,15 @@ by_tag() {  # ia tags [tag]
 
 CUR_ID=""   # modelo que se está lanzando (para mostrar sus etiquetas)
 
-case "${IA_SERVER:-}" in
-  "")   SERVER=("$LLAMA_BIN" serve) ;;
-  *)    SERVER=("$IA_SERVER") ;;
-esac
+if [[ -n "${IA_SERVER:-}" ]]; then
+  SERVER=("$IA_SERVER")
+elif [[ -x "$LLAMA_BIN" ]]; then
+  SERVER=("$LLAMA_BIN" serve)
+elif [[ -x "$LLAMA_SRC/build/bin/llama-server" ]]; then
+  SERVER=("$LLAMA_SRC/build/bin/llama-server")
+else
+  SERVER=("$LLAMA_BIN" serve)
+fi
 
 # ---------- comprobaciones ----------
 
@@ -260,6 +287,7 @@ in_hf_cache_file() {  # $1 = file name pattern, searched inside the caches (not 
 has_9b()     { in_hf_cache "$PAT_9B" || [[ -d "$DEMO" ]]; }
 has_mellum()  { in_hf_cache "$PAT_MELLUM"; }
 has_minicpm5()        { in_hf_cache_file "MiniCPM5-15B-A2.5B-Q4_K_S.gguf"; }
+has_qwen4()           { in_hf_cache_file "$QWEN4_FILE"; }
 has_minicpm5_iq4()    { in_hf_cache_file "$PAT_MINICPM5_IQ4"; }
 has_minicpm5_dspark() { [[ -f "$MINICPM5_DSPARK_FILE" ]]; }
 has_mellum_fast() { in_hf_cache "$PAT_MELLUM_FAST"; }
@@ -305,6 +333,7 @@ mark() {  # $1 = función de comprobación, $2 = tamaño aproximado de descarga
 
 list_installed() {
   echo "Modelos:"
+  if [[ -n "$IS_LINUX" ]]; then echo "  qwen4   $(mark has_qwen4 '32 GB')   $(fmt_tags qwen4) (en pruebas)"; fi
   echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
   echo "  ocr     $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
@@ -364,7 +393,14 @@ check_memory() {
       [[ "$r" =~ ^[sS]$ ]] || exit 1
     fi
   fi
-  echo "   Swap ahora: $(sysctl -n vm.swapusage)"
+  if [[ -n "$IS_LINUX" ]]; then
+    echo "   Swap ahora: $(free -h | awk '/^Swap/ {print $3 " usados de " $2}')"
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      echo "   GPU: $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null || echo '?')"
+    fi
+  else
+    echo "   Swap ahora: $(sysctl -n vm.swapusage)"
+  fi
 }
 
 banner() {
@@ -423,6 +459,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     mimo)   label="MiMo-V2.6 9B";  collect_cache "$PAT_MIMO" ;;
     bonsai|9b|hermes) label="Bonsai 2 9B y el fork de Prism (~/models/Bonsai-demo)"; collect_cache "$PAT_9B"; add_if_exists "$DEMO" ;;
     mellum)        label="Mellum2.1 12B Thinking (retirado el 10 dic 2026)"; collect_cache "$PAT_MELLUM" ;;
+    qwen4)         label="Qwen4-35B-A3B (modelo y tabla PLE)"; collect_cache "$PAT_QWEN4" ;;
     minicpm5)      label="MiniCPM5-15B-A2.5B (todas las cuantizaciones y el borrador DSpark)"; collect_cache "$PAT_MINICPM5"; add_if_exists "$MINICPM5_DIR" ;;
     minicpm5-iq4)  label="MiniCPM5 IQ4_XS (descartado; el Q4_K_S se conserva)"; collect_cache_files "$PAT_MINICPM5_IQ4" ;;
     minicpm5-dspark) label="borrador DSpark de MiniCPM5 (descartado)"; add_if_exists "$MINICPM5_DIR" ;;
@@ -439,7 +476,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
     lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
     qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [minicpm5|ocr|voice|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
+    *) echo "Uso: ia rm [minicpm5|qwen4|ocr|voice|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
   esac
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
@@ -479,6 +516,7 @@ delete_menu() {
   { has_minicpm5 || has_minicpm5_iq4 || has_minicpm5_dspark; } && echo "  16) MiniCPM5 15B (todo)"
   has_minicpm5_iq4 && echo "  17) MiniCPM5 IQ4_XS (descartado)"
   has_minicpm5_dspark && echo "  18) Borrador DSpark de MiniCPM5 (descartado)"
+  has_qwen4 && echo "  19) Qwen4-35B-A3B"
   echo "  q) Volver"
   read -r -p "> " opt
   case "$opt" in
@@ -500,6 +538,7 @@ delete_menu() {
     16) delete_model minicpm5 ;;
     17) delete_model minicpm5-iq4 ;;
     18) delete_model minicpm5-dspark ;;
+    19) delete_model qwen4 ;;
     *) exit 0 ;;
   esac
 }
@@ -603,17 +642,49 @@ run_minicpm5() {
   serve "MiniCPM5 15B (Q4_K_S)" "$MINICPM5_REPO" none "" "" "${SAMPLING_MINICPM5[@]}"
 }
 
+run_qwen4() {
+  # Qwen4-35B-A3B (Qwen, Apache 2.0): MoE 35B with 3B active (+ a 20B n-gram embedding table, PLE).
+  # Only on voxel: the shared layers go to the RTX 4060 and the experts of IA_CPU_MOE layers stay in
+  # RAM. -ub 2048 doubles prompt speed (the experts cross PCIe once per batch); 4096 does not fit.
+  # Built-in MTP head: ~37 tok/s vs ~33 without (13 dec 2026). No vision (the mmproj aborted on load).
+  CUR_ID=qwen4
+  if [[ -z "$IS_LINUX" ]]; then
+    echo "Qwen4-35B-A3B no cabe en este Mac (16 GB); se usa en voxel (RTX 4060). Lánzalo allí: ia qwen4"; exit 1
+  fi
+  local mode="${1:-${IA_SPEC:-mtp}}"
+  case "$mode" in base) mode=none ;; esac
+  IA_THINK="${IA_THINK:-4096}"
+  IA_NOVISION=1
+  CTX="${IA_CTX:-32768}"
+  IA_CTX="$CTX"
+  has_qwen4 || echo "↓ Primera vez: descargando Qwen4-35B-A3B UD-IQ4_XS (~32 GB)…"
+  serve "Qwen4 35B-A3B (UD-IQ4_XS)" "$QWEN4_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN4[@]}" \
+    -ngl 99 --n-cpu-moe "${IA_CPU_MOE:-36}" -b 2048 -ub 2048
+}
+
+update_llama() {
+  if [[ -n "$IS_LINUX" ]]; then
+    [[ -d "$LLAMA_SRC/.git" ]] || { echo "✗ No encuentro $LLAMA_SRC (clónalo y compílalo con CUDA primero)"; exit 1; }
+    git -C "$LLAMA_SRC" pull --ff-only
+    cmake --build "$LLAMA_SRC/build" --config Release -j "$(nproc)"
+    "$LLAMA_SRC/build/bin/llama-server" --version 2>&1 | grep -i version || true
+  else
+    need "$LLAMA_BIN"
+    "$LLAMA_BIN" update
+  fi
+}
+
 run_ocr() {
   # Xiaomi-OCR-0 (0,8B, Apache 2.0). Q6_K + visión (~0,9 GB).
   # Prompt recomendado: "Extract all information from the main body of the document
   # image and represent it in markdown format…" (ver ia-bench).
   CUR_ID=ocr
-  need "$LLAMA_BIN"
+  need "${SERVER[0]}"
   has_ocr || echo "↓ Primera vez: descargando Xiaomi-OCR-0 (~0,9 GB)…"
   CTX="${IA_CTX:-16384}"
   stop_text; check_memory
   banner "Xiaomi-OCR-0 · documentos a Markdown"
-  exec "$LLAMA_BIN" serve -hf "$OCR_REPO" -c "$CTX" -np 1 --port "$PORT" -fa on --jinja --alias local \
+  exec "${SERVER[@]}" -hf "$OCR_REPO" -c "$CTX" -np 1 --port "$PORT" -fa on --jinja --alias local \
     --chat-template-kwargs '{"enable_thinking":false}'
 }
 
@@ -627,7 +698,7 @@ run_voice() {
   # It has its own port so it can run next to a text model. Note: llama serve does not do the
   # classifier-free guidance of the multilingual model yet (llama tts does); it already sounds good.
   CUR_ID=voice
-  need "$LLAMA_BIN"
+  need "${SERVER[0]}"
   has_voice || echo "↓ Primera vez: descargando Chatterbox (~1,2 GB)…"
   if [[ ! -f "$VOICE_REF" ]]; then
     echo "⚠️  No encuentro la voz de referencia $VOICE_REF: «ia say» usará la voz propia del modelo."
@@ -639,7 +710,7 @@ run_voice() {
   echo "   Voz:   $VOICE_REF"
   echo "   Úsala con: ia say \"texto\" · Ctrl+C para parar"
   echo
-  exec "$LLAMA_BIN" serve -hf "$VOICE_REPO" --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
+  exec "${SERVER[@]}" -hf "$VOICE_REPO" --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
 }
 
 ensure_voice() {  # starts the voice server in the background if it is not running
@@ -722,6 +793,8 @@ say_text() {  # ia say [-v voice] "text"  ·  pbpaste | ia say [-v voice]
     echo "Uso: ia say [-v voz] \"texto\"   (o: pbpaste | ia say)"
     exit 1
   fi
+  PLAYER="$(command -v afplay || command -v pw-play || command -v paplay || true)"
+  [[ -n "$PLAYER" ]] || { echo "✗ No encuentro un reproductor de audio (afplay, pw-play o paplay)"; exit 1; }
   ensure_voice
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/ia-say.XXXXXX")"
   # Chunks: the first sentence alone (so it starts sounding soon), then up to ~220 characters each.
@@ -741,7 +814,7 @@ say_text() {  # ia say [-v voice] "text"  ·  pbpaste | ia say [-v voice]
     i=$((i + 1))
     if ! voice_request "$chunk" "$tmp/$i.wav"; then break; fi
     if [[ -n "$player" ]]; then wait "$player" || true; fi
-    afplay "$tmp/$i.wav" &
+    "$PLAYER" "$tmp/$i.wav" &
     player=$!
   done < "$tmp/chunks.txt"
   if [[ -n "$player" ]]; then wait "$player" || true; fi
@@ -775,6 +848,8 @@ menu() {
 
 case "${1:-}" in
   minicpm5|minicpm) run_minicpm5 "${2:-}" ;;
+  qwen4|qwen)    run_qwen4 "${2:-}" ;;
+  update)        update_llama ;;
   nanbeige)      echo "Nanbeige4.3-3B se descartó el 10 dic 2026 (lento y código 48 sobre 100); usa «ia minicpm5»."; exit 1 ;;
   mellum)        echo "Mellum se retiró el 10 dic 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm mellum"; exit 1 ;;
   ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm $1"; exit 1 ;;
@@ -790,5 +865,5 @@ case "${1:-}" in
   rm)            delete_model "${2:-}" ;;
   stop)          stop_all; echo "Listo." ;;
   "")            menu ;;
-  *)             echo "Uso: ia [minicpm5|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+  *)             echo "Uso: ia [minicpm5|qwen4 [base]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
 esac

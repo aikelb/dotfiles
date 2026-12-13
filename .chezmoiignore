@@ -9,8 +9,6 @@ packages
 # macOS only
 .zshrc
 .local/bin/picotron-update
-.local/bin/ia
-.local/bin/ia-bench
 .local/bin/xcode-clear
 Library
 {{ end }}

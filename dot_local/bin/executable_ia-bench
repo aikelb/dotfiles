@@ -73,10 +73,13 @@ MODELOS = [
     {"nombre": "minicpm5", "descripcion": "MiniCPM5 15B-A2.5B Q4_K_S (pensar ≤ 4096)",
      "ia": ["minicpm5"], "pruebas": ["texto"], "lista": "minicpm5", "defecto": True},
     # Nanbeige4.3-3B and its DFlash2 draft: discarded 10 dec 2026 (14 tok/s, code 48/100)
+    # Only on voxel (RTX 4060 + 31 GB RAM), in testing since 13 dec 2026; MTP on by default
+    {"nombre": "qwen4", "descripcion": "Qwen4 35B-A3B UD-IQ4_XS con MTP (pensar ≤ 4096)",
+     "ia": ["qwen4"], "pruebas": ["texto"], "lista": "qwen4"},
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
 ]
-TAMANOS = {"minicpm5": 9.1, "ocr": 0.9}  # GB to download, by `ia list` id
+TAMANOS = {"minicpm5": 9.1, "qwen4": 32.0, "ocr": 0.9}  # GB to download, by `ia list` id
 
 # Server processes that `ia` can start (pgrep/pkill -f take an extended regex)
 PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve")
@@ -174,6 +177,16 @@ def instalado(nombre):
 
 
 def swap_mb():
+    if sys.platform.startswith("linux"):
+        try:
+            info = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, v = line.split(":", 1)
+                    info[k] = int(v.split()[0])
+            return round((info["SwapTotal"] - info["SwapFree"]) / 1024, 2)
+        except Exception:
+            return None
     try:
         out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout
         m = re.search(r"used = ([\d.,]+)M", out)
@@ -197,6 +210,9 @@ def rss_servidor_mb():
 
 def version_llama():
     exe = shutil.which("llama") or os.path.join(HOME, ".local", "bin", "llama")
+    src = os.path.join(HOME, "llama.cpp", "build", "bin", "llama-server")
+    if not os.path.exists(exe) and os.path.exists(src):
+        exe = src
     try:
         out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
         txt = (out.stdout + out.stderr).strip().splitlines()
