@@ -20,6 +20,8 @@
 #   ia-bench minicpm5 --tests suite,agente → solo esas pruebas (claves de abajo, separadas por comas)
 #   ia-bench minicpm5 --classic       → solo las pruebas de antes del 14 dic (sin suite ni agente)
 #   ia-bench --check-suite            → comprueba los datos de suite y agente (sin modelo)
+#   ia-bench --rescore <carpeta>…     → vuelve a pasar los tests de la suite al código guardado
+#                                       (tras corregir el bench o las tareas; no llama al modelo)
 #   ia-bench --history [carpeta]      → tabla de todas las ejecuciones (historial.md y .csv en esa carpeta)
 #
 # Pruebas (claves para --tests)
@@ -85,10 +87,8 @@ MODELOS = [
     {"nombre": "minicpm5", "descripcion": "MiniCPM5 15B-A2.5B Q4_K_S (pensar ≤ 4096)",
      "ia": ["minicpm5"], "pruebas": ["texto"], "lista": "minicpm5", "defecto": True},
     # Nanbeige4.3-3B and its DFlash2 draft: discarded 10 dec 2026 (14 tok/s, code 48/100)
-    # Only on voxel (RTX 4060 + 31 GB RAM), in testing since 13 dec 2026; MTP on by default
-    {"nombre": "qwen4", "descripcion": "Qwen4 35B-A3B UD-IQ4_XS con MTP (pensar ≤ 4096)",
-     "ia": ["qwen4"], "pruebas": ["texto"], "lista": "qwen4", "linux": True},
-    # Voxel round of 14 dec 2026 (Linux only)
+    # Voxel (RTX 4060 + 31 GB RAM, Linux only). Groot is the main model there since 14 dec 2026;
+    # Qwen4-35B-A3B, SWE-at-Scale 9B, Bonsai 2.5 27B and Tiel-Coder 35B discarded the same day
     {"nombre": "groot19", "descripcion": "Groot 19B-A3B Q4_K_M con MTP (pensar ≤ 4096)",
      "ia": ["groot19"], "pruebas": ["texto"], "lista": "groot19", "linux": True, "defecto": True},
     {"nombre": "ornith9", "descripcion": "Ornith-1.5 9B Q4_K_M con MTP y visión (pensar ≤ 4096)",
@@ -96,7 +96,7 @@ MODELOS = [
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
 ]
-TAMANOS = {"minicpm5": 9.1, "qwen4": 32.0, "groot19": 11.7, "ornith9": 6.7, "ocr": 0.9}  # GB to download, by `ia list` id
+TAMANOS = {"minicpm5": 9.1, "groot19": 11.7, "ornith9": 6.7, "ocr": 0.9}  # GB to download, by `ia list` id
 
 # Server processes that `ia` can start (pgrep/pkill -f take an extended regex)
 PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve")
@@ -563,7 +563,13 @@ def prueba_redactar(referencia, max_tokens):
 DATA_DIR = os.environ.get("IA_BENCH_DATA") or os.path.join(HOME, ".local", "share", "ia-bench")
 
 HARNESS_SUITE = '''
-import json
+import json as _json
+import sys as _sys
+_sys.path.insert(0, ".")
+with open("solution.py", encoding="utf-8") as _f:
+    SOURCE = _f.read()
+import solution as _solution
+globals().update({_k: _v for _k, _v in vars(_solution).items() if not _k.startswith("__")})
 def raises(exc, fn, *a):
     try:
         fn(*a)
@@ -583,17 +589,20 @@ def cargar_datos(nombre):
         return json.load(f)["tasks"]
 
 
-def script_suite(codigo, tests):
-    """Model code + hidden tests; prints a JSON list of booleans. SOURCE is the model's code only."""
-    cuerpo = "".join("try:\n    R.append(bool(%s))\nexcept Exception:\n    R.append(False)\n" % t for t in tests)
-    return "SOURCE = %r\n%s\n%s\nR = []\n%sprint(json.dumps(R))\n" % (codigo, codigo, HARNESS_SUITE, cuerpo)
+def script_suite(tests):
+    """Hidden tests over solution.py, imported as a module (so `if __name__ == "__main__"` blocks and
+    `from __future__` imports behave as they would in a real project). Prints a JSON list of booleans."""
+    cuerpo = "".join("try:\n    _R.append(bool(%s))\nexcept Exception:\n    _R.append(False)\n" % t for t in tests)
+    return "%s\n_R = []\n%sprint(_json.dumps(_R))\n" % (HARNESS_SUITE, cuerpo)
 
 
 def ejecutar_tests_suite(codigo, tests):
     with tempfile.TemporaryDirectory() as d:
         ruta = os.path.join(d, "tarea.py")
+        with open(os.path.join(d, "solution.py"), "w", encoding="utf-8") as f:
+            f.write(codigo)
         with open(ruta, "w", encoding="utf-8") as f:
-            f.write(script_suite(codigo, tests))
+            f.write(script_suite(tests))
         try:
             p = subprocess.run([sys.executable, "-I", ruta], cwd=d, capture_output=True, text=True, timeout=20)
             res = json.loads(p.stdout.strip().splitlines()[-1])
@@ -636,18 +645,7 @@ def prueba_suite(max_tokens):
                        "draft_n": r.get("draft_n"), "draft_aceptados": r.get("draft_aceptados"), "codigo": codigo})
         log("     %2d/%d %-18s %d/%d%s · %s s" % (k, len(tareas), t["id"], ok, len(t["tests"]),
                                                 " ✂" if r.get("fin") == "length" else "", r.get("segundos")))
-    n, okd = suma_draft(hechas)
-    return {
-        "tareas": hechas,
-        "puntos": round(100 * sum(h["ok"] / h["total"] for h in hechas) / len(hechas), 1),
-        "resueltas": sum(1 for h in hechas if h["ok"] == h["total"]),
-        "total_tareas": len(hechas),
-        "tests_ok": sum(h["ok"] for h in hechas), "tests_total": sum(h["total"] for h in hechas),
-        "cortados": sum(1 for h in hechas if h.get("fin") == "length"),
-        "segundos": round(sum(h.get("segundos") or 0 for h in hechas), 1),
-        "tok_s_generacion": media(h.get("tok_s_generacion") for h in hechas),
-        "draft_n": n, "draft_aceptados": okd,
-    }
+    return resumen_suite(hechas, {})
 
 
 HERRAMIENTAS_AGENTE = [
@@ -825,6 +823,50 @@ def prueba_agente(max_tokens):
     }
 
 
+def resumen_suite(hechas, extra):
+    n, okd = suma_draft(hechas)
+    r = {
+        "tareas": hechas,
+        "puntos": round(100 * sum(h["ok"] / h["total"] for h in hechas) / len(hechas), 1),
+        "resueltas": sum(1 for h in hechas if h["ok"] == h["total"]),
+        "total_tareas": len(hechas),
+        "tests_ok": sum(h["ok"] for h in hechas), "tests_total": sum(h["total"] for h in hechas),
+        "cortados": sum(1 for h in hechas if h.get("fin") == "length"),
+        "segundos": round(sum(h.get("segundos") or 0 for h in hechas), 1),
+        "tok_s_generacion": media(h.get("tok_s_generacion") for h in hechas),
+        "draft_n": n, "draft_aceptados": okd,
+    }
+    r.update(extra)
+    return r
+
+
+def reevaluar(carpeta):
+    """--rescore: run the current hidden tests again over the code saved in resultados.json (suite only)."""
+    ruta = os.path.join(carpeta, "resultados.json")
+    with open(ruta, encoding="utf-8") as f:
+        resumen = json.load(f)
+    tests = {t["id"]: t["tests"] for t in cargar_datos("suite.json")}
+    for nombre, m in resumen.get("modelos", {}).items():
+        s = (m.get("pruebas") or {}).get("suite")
+        if not s:
+            continue
+        antes = (s.get("puntos"), s.get("resueltas"))
+        for h in s["tareas"]:
+            ts = tests[h["id"]]
+            if h.get("codigo"):
+                res, err = ejecutar_tests_suite(h["codigo"], ts)
+            else:
+                res, err = [False] * len(ts), "sin código"
+            h.update(ok=sum(res), total=len(ts), fallos=[x for x, b in zip(ts, res) if not b], error=err)
+        nuevo = resumen_suite(s["tareas"], {"reevaluado": datetime.datetime.now().isoformat(timespec="seconds")})
+        m["pruebas"]["suite"] = nuevo
+        log("  %-10s suite %s (%s/22) → %s (%s/%s)" % (nombre, antes[0], antes[1], nuevo["puntos"],
+                                                     nuevo["resueltas"], nuevo["total_tareas"]))
+    with open(ruta, "w", encoding="utf-8") as f:
+        json.dump(resumen, f, ensure_ascii=False, indent=2)
+    escribir_resumen(resumen, os.path.join(carpeta, "resumen.md"))
+
+
 def comprobar_datos():
     """--check-suite: every reference solution passes, a do-nothing stub fails, every repo is fixable."""
     malos = 0
@@ -958,6 +1000,12 @@ def opcion(nombre, defecto, alias=None):
 def main():
     if "-h" in sys.argv or "--help" in sys.argv:
         print(open(__file__, encoding="utf-8").read().split("\nimport ")[0])
+        return
+    if "--rescore" in sys.argv:
+        k = sys.argv.index("--rescore")
+        for carpeta in sys.argv[k + 1:]:
+            if not carpeta.startswith("--"):
+                reevaluar(os.path.expanduser(carpeta))
         return
     if "--check-suite" in sys.argv:
         sys.exit(0 if comprobar_datos() else 1)
