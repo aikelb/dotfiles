@@ -5,7 +5,6 @@
 zen-browser-bin
 aseprite
 defold-bin
-picotron
 
 # Tools
 gopass

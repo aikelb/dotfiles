@@ -11,8 +11,8 @@ brew bundle --no-upgrade --file="{{ .chezmoi.sourceDir }}/packages/Brewfile"
 {{- else if eq .chezmoi.os "linux" -}}
 # arch.txt hash: {{ include "packages/arch.txt" | sha256sum }}
 if command -v yay >/dev/null; then
-  # One package at a time: an AUR package that fails to build (Picotron needs its own download,
-  # for example) must not abort the whole apply. Failures are listed at the end.
+  # One package at a time: an AUR package that fails to build
+  # must not abort the whole apply. Failures are listed at the end.
   failed=()
   while read -r pkg; do
     yay -S --needed --noconfirm "$pkg" </dev/null || failed+=("$pkg")

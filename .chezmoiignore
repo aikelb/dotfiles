@@ -8,7 +8,6 @@ packages
 {{ if ne .chezmoi.os "darwin" }}
 # macOS only
 .zshrc
-.local/bin/picotron-update
 .local/bin/xcode-clear
 Library
 {{ end }}

@@ -61,7 +61,7 @@ cmake --build ~/llama.cpp/build --config Release -j 6
 | `dot_gitconfig.tmpl` | Git identity and settings, populated from local data at apply time. |
 | `dot_config/herdr`, `dot_config/opencode` | herdr and OpenCode configuration, status hooks and the `herdr-fleet` skill. Ovis can be added with `herdr plugin install devswha.ovis`. |
 | `dot_config/pin/create_private_config.json.tmpl` | pin client configuration. Created only if missing; see the Secrets section. |
-| `dot_local/bin` | `ia` and `ia-bench` for local models (macOS and Omarchy), `ovis-pair` (both OSes), and the macOS-only `picotron-update` and `xcode-clear`. |
+| `dot_local/bin` | `ia` and `ia-bench` for local models (macOS and Omarchy), `ovis-pair` and `picotron-update` (both OSes), and the macOS-only `xcode-clear`. |
 | `docs/` | Notes, including [Picotron setup and carts](docs/picotron.md). |
 | `content/` | Wallpapers kept in the repository, not deployed. |
 | `archive/windows` | Previous PowerShell setup, not deployed. |

@@ -1,7 +1,7 @@
 #!/bin/bash
-# picotron-update — instala o actualiza Picotron (macOS) usando el enlace de
-# descarga personal de tu cuenta de Lexaloffle. Solo usa herramientas que ya
-# trae macOS (curl, unzip, ditto, xattr).
+# picotron-update — instala o actualiza Picotron (macOS y Linux) usando el
+# enlace de descarga personal de tu cuenta de Lexaloffle. Solo usa
+# herramientas básicas (curl, unzip; en macOS también ditto y xattr).
 #
 # Uso:
 #   picotron-update setup            guarda tu enlace personal (una sola vez por equipo)
@@ -11,19 +11,18 @@
 #   picotron-update rollback         vuelve a la versión que tenías antes de la última actualización
 #
 # Variables opcionales:
-#   PICOTRON_APP_DIR   carpeta donde vive Picotron.app (por defecto /Applications)
+#   PICOTRON_APP_DIR   macOS: carpeta donde vive Picotron.app (por defecto /Applications)
+#   PICOTRON_DIR       Linux: carpeta de instalación (por defecto ~/.local/opt/picotron)
 #
 # Tus datos de Picotron (drive, picotron_config.txt, anywhen) están en
-# ~/Library/Application Support/Picotron y este script no los toca.
+# ~/Library/Application Support/Picotron (macOS) o ~/.lexaloffle/Picotron (Linux)
+# y este script no los toca.
 
 set -euo pipefail
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/picotron-update"
 CONFIG_FILE="$CONFIG_DIR/config"            # contiene "<email>/<token>" (es secreto: no lo subas a git)
 STATE_FILE="$CONFIG_DIR/installed_version"
-BACKUP_APP="$CONFIG_DIR/Picotron.previous.app"
-APP_DIR="${PICOTRON_APP_DIR:-/Applications}"
-APP="$APP_DIR/Picotron.app"
 CHANGELOG_URL="https://www.lexaloffle.com/dl/docs/picotron_changelog.txt"
 BASE_URL="https://www.lexaloffle.com/dl/user"
 ME="$(basename "$0")"
@@ -33,7 +32,37 @@ trap 'if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi' EXIT
 die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
 info() { printf '› %s\n' "$*"; }
 
-picotron_running() { pgrep -f "Picotron.app/Contents/MacOS" >/dev/null 2>&1; }
+OS="$(uname -s)"
+case "$OS" in
+  Darwin)
+    APP_DIR="${PICOTRON_APP_DIR:-/Applications}"
+    APP="$APP_DIR/Picotron.app"
+    BACKUP_APP="$CONFIG_DIR/Picotron.previous.app"
+    ZIP_SUFFIX="osx"
+    PLATFORM_NAME="macOS"
+    ;;
+  Linux)
+    APP="${PICOTRON_DIR:-$HOME/.local/opt/picotron}"
+    APP_DIR="$(dirname "$APP")"
+    BACKUP_APP="$CONFIG_DIR/picotron.previous"
+    BIN_LINK="$HOME/.local/bin/picotron"
+    DESKTOP_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/picotron.desktop"
+    case "$(uname -m)" in
+      x86_64)         ZIP_SUFFIX="amd64"; PLATFORM_NAME="Linux 64-bit" ;;
+      aarch64|arm64)  ZIP_SUFFIX="raspi"; PLATFORM_NAME="Raspberry Pi" ;;
+      *)              die "Arquitectura no soportada: $(uname -m)" ;;
+    esac
+    ;;
+  *) die "Sistema no soportado: $OS" ;;
+esac
+
+picotron_running() {
+  if [ "$OS" = Darwin ]; then
+    pgrep -f "Picotron.app/Contents/MacOS" >/dev/null 2>&1
+  else
+    pgrep -f "^$APP/picotron" >/dev/null 2>&1
+  fi
+}
 
 load_config() {
   if [ ! -f "$CONFIG_FILE" ]; then
@@ -46,13 +75,49 @@ load_config() {
 }
 
 # Primera cabecera de versión del changelog oficial (líneas tipo "	0.3.0d" o "	0.2.0h3:").
-latest_version() {
+changelog_version() {
   local log
   log="$(curl -fsSL "$CHANGELOG_URL")" || die "No pude descargar el changelog de Lexaloffle."
   printf '%s\n' "$log" | tr -d '\r' | awk '
     !found && /^[ \t]+[0-9]+\.[0-9]+\.[0-9]+[a-z]?[0-9]*:?[ \t]*$/ {
       gsub(/[ \t:]/, ""); print; found = 1
     }'
+}
+
+# ¿Existe la descarga de esta versión? Pide solo los dos primeros bytes y
+# comprueba que son la firma de un zip ("PK"), por si el servidor responde
+# con una página web en lugar de un error.
+version_exists() {
+  local magic
+  magic="$(curl -fsL -r 0-1 \
+    "$BASE_URL/$LEXA_USER_PATH/picotron_${1}_${ZIP_SUFFIX}.zip" 2>/dev/null | head -c 2)" || true
+  [ "$magic" = "PK" ]
+}
+
+# Las versiones de corrección (0.3.0d2, 0.3.0d3…) no salen en el changelog:
+# partiendo de la del changelog, prueba las siguientes con tu enlace y se queda
+# con la última que existe. Sin enlace guardado, devuelve la del changelog.
+latest_version() {
+  local base stem n ver
+  base="$(changelog_version)"
+  if [ -z "$base" ] || [ ! -s "$CONFIG_FILE" ]; then
+    printf '%s\n' "$base"
+    return 0
+  fi
+  LEXA_USER_PATH="$(head -n 1 "$CONFIG_FILE")"
+  # Solo versiones que acaban en letra (+ número opcional): 0.3.0d → d2, d3…
+  if [[ ! "$base" =~ ^(.*[a-z])([0-9]*)$ ]]; then
+    printf '%s\n' "$base"
+    return 0
+  fi
+  stem="${BASH_REMATCH[1]}"
+  n="${BASH_REMATCH[2]:-1}"
+  ver="$base"
+  while [ "$n" -lt 20 ] && version_exists "$stem$((n + 1))"; do
+    n=$((n + 1))
+    ver="$stem$n"
+  done
+  printf '%s\n' "$ver"
 }
 
 installed_version() {
@@ -67,22 +132,60 @@ installed_version() {
 
 cmd_setup() {
   echo "1. Entra en lexaloffle.com con tu cuenta y abre la página de descargas de Picotron."
-  echo "2. Clic derecho en la descarga de macOS → «Copiar dirección del enlace»."
+  echo "2. Clic derecho en la descarga de $PLATFORM_NAME → «Copiar dirección del enlace»."
   echo "3. Pégalo aquí y pulsa Intro (no se verá en pantalla porque contiene tu token)."
   local link user_path
   read -r -s -p "Enlace: " link
   echo
-  # Formato esperado: https://www.lexaloffle.com/dl/user/<email>/<token>/picotron_<versión>_osx.zip
+  # Formato esperado: https://www.lexaloffle.com/dl/user/<email>/<token>/picotron_<versión>_<plataforma>.zip
+  # El mismo <email>/<token> sirve para todas las plataformas.
   user_path="$(printf '%s' "$link" \
     | sed -nE 's#^https?://(www\.)?lexaloffle\.com/dl/user/([^/]+/[^/]+)/picotron_[^/]+\.zip.*$#\2#p')"
   if [ -z "$user_path" ]; then
-    die "El enlace no tiene la forma .../dl/user/<email>/<token>/picotron_..._osx.zip. Copia el enlace tal cual, quita el token y pásamelo para ajustar el script."
+    die "El enlace no tiene la forma .../dl/user/<email>/<token>/picotron_<versión>_<plataforma>.zip. Copia el enlace tal cual, quita el token y pásamelo para ajustar el script."
   fi
   mkdir -p "$CONFIG_DIR"
   chmod 700 "$CONFIG_DIR"
   ( umask 077; printf '%s\n' "$user_path" > "$CONFIG_FILE" )
   info "Enlace guardado en $CONFIG_FILE (solo legible por tu usuario)."
   info "Prueba ahora: $ME check"
+}
+
+# Linux: enlace en ~/.local/bin y entrada en el lanzador de aplicaciones.
+# Se rehace tras instalar y tras rollback (el binario preferido puede cambiar).
+linux_integrate() {
+  local bin="picotron_dyn" icon="picotron"
+  if [ -x "$APP/picotron" ]; then
+    bin="picotron"
+  fi
+  [ -x "$APP/$bin" ] || die "No encuentro el ejecutable de Picotron en $APP."
+  mkdir -p "$(dirname "$BIN_LINK")" "$(dirname "$DESKTOP_FILE")"
+  ln -sfn "$APP/$bin" "$BIN_LINK"
+  if [ -f "$APP/lexaloffle-picotron.png" ]; then
+    icon="$APP/lexaloffle-picotron.png"
+  fi
+  cat > "$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Picotron
+Comment=Fantasy workstation for pixel art games, music and other curiosities
+Exec=$BIN_LINK
+Icon=$icon
+Terminal=false
+Categories=Game;Development;
+EOF
+  if command -v update-desktop-database >/dev/null; then
+    update-desktop-database -q "$(dirname "$DESKTOP_FILE")" 2>/dev/null || true
+  fi
+}
+
+# Copia la app descomprimida a su sitio. $1 = carpeta extraída del zip.
+place_app() {
+  if [ "$OS" = Darwin ]; then
+    ditto "$1" "$APP"
+  else
+    cp -a "$1" "$APP"
+  fi
 }
 
 install_version() {
@@ -94,25 +197,36 @@ install_version() {
   if picotron_running; then
     die "Picotron está abierto. Ciérralo y vuelve a ejecutar $ME."
   fi
+  if [ "$OS" = Linux ]; then
+    mkdir -p "$APP_DIR" 2>/dev/null || true
+  fi
   if [ ! -w "$APP_DIR" ]; then
-    die "No puedo escribir en $APP_DIR. Usa PICOTRON_APP_DIR=~/Applications $ME"
+    if [ "$OS" = Darwin ]; then
+      die "No puedo escribir en $APP_DIR. Usa PICOTRON_APP_DIR=~/Applications $ME"
+    else
+      die "No puedo escribir en $APP_DIR. Usa PICOTRON_DIR=<carpeta> $ME"
+    fi
   fi
 
-  WORK_DIR="$(mktemp -d -t picotron-update)"
-  zip="$WORK_DIR/picotron_${ver}_osx.zip"
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/picotron-update.XXXXXX")"
+  zip="$WORK_DIR/picotron_${ver}_${ZIP_SUFFIX}.zip"
 
-  info "Descargando Picotron ${ver}…"
+  info "Descargando Picotron ${ver} ($PLATFORM_NAME)…"
   if ! curl -fL --retry 2 --progress-bar -o "$zip" \
-       "$BASE_URL/$LEXA_USER_PATH/picotron_${ver}_osx.zip"; then
+       "$BASE_URL/$LEXA_USER_PATH/picotron_${ver}_${ZIP_SUFFIX}.zip"; then
     die "No se pudo descargar. Si la versión existe, quizá tu enlace ha cambiado: repite $ME setup"
   fi
   if ! unzip -tq "$zip" >/dev/null 2>&1; then
     die "Lo descargado no es un zip válido (¿una página web en lugar del archivo?)."
   fi
   unzip -q "$zip" -d "$WORK_DIR/x"
-  new_app="$(find "$WORK_DIR/x" -maxdepth 3 -type d -name 'Picotron.app' | head -n 1)" || true
-  if [ -z "$new_app" ]; then
-    die "No encuentro Picotron.app dentro del zip."
+  if [ "$OS" = Darwin ]; then
+    new_app="$(find "$WORK_DIR/x" -maxdepth 3 -type d -name 'Picotron.app' | head -n 1)" || true
+    [ -n "$new_app" ] || die "No encuentro Picotron.app dentro del zip."
+  else
+    new_app="$(find "$WORK_DIR/x" -maxdepth 3 -type f -name 'picotron.dat' | head -n 1)" || true
+    [ -n "$new_app" ] || die "No encuentro picotron.dat dentro del zip."
+    new_app="$(dirname "$new_app")"
   fi
 
   mkdir -p "$CONFIG_DIR"
@@ -123,14 +237,18 @@ install_version() {
     mv "$APP" "$BACKUP_APP"
   fi
 
-  if ! ditto "$new_app" "$APP"; then
+  if ! place_app "$new_app"; then
     if [ -d "$BACKUP_APP" ]; then
       rm -rf "$APP"
       mv "$BACKUP_APP" "$APP"
     fi
     die "Falló la copia de la app; he dejado la versión anterior como estaba."
   fi
-  xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+  if [ "$OS" = Darwin ]; then
+    xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+  else
+    linux_integrate
+  fi
   printf '%s\n' "$ver" > "$STATE_FILE"
   info "Listo: Picotron $ver instalado en $APP"
 }
@@ -176,7 +294,7 @@ cmd_rollback() {
   fi
   prev="$(head -n 1 "$BACKUP_APP.version" 2>/dev/null || echo desconocida)"
   cur="$(installed_version)"
-  swap="$CONFIG_DIR/Picotron.swap.app"
+  swap="$BACKUP_APP.swap"
   rm -rf "$swap"
   if [ -d "$APP" ]; then
     mv "$APP" "$swap"
@@ -187,6 +305,9 @@ cmd_rollback() {
     printf '%s\n' "$cur" > "$BACKUP_APP.version"
   fi
   printf '%s\n' "$prev" > "$STATE_FILE"
+  if [ "$OS" = Linux ]; then
+    linux_integrate
+  fi
   info "Restaurada la versión $prev (la $cur queda guardada como copia)."
 }
 
