@@ -7,6 +7,7 @@ aseprite
 defold-bin
 
 # Tools
+github-cli
 gopass
 wireguard-tools
 openresolv
