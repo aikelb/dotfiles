@@ -56,6 +56,10 @@
 # Variables opcionales:
 #   IA_CTX=32768 ia ocr    → cambiar el contexto
 #   IA_PORT=8081 ia ocr    → cambiar el puerto (por defecto 8080)
+#   IA_HOST=0.0.0.0 ia groot19 → servir también fuera del equipo (en voxel, para el Mac por la VPN).
+#                            Exige una clave en ~/.config/ia/api-key (o IA_KEY_FILE); sin IA_HOST solo
+#                            escucha en 127.0.0.1 y no pide clave. En voxel lo lanza el servicio de
+#                            usuario ia-server (systemctl --user status ia-server).
 #   IA_KV=q4_0 ia minicpm5 → caché KV más pequeña si va justo de memoria (por defecto q8_0)
 #   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2, dflash: 8, dflash2: 7 por defecto)
 #   IA_THINK=8192 ia minicpm5 → límite de tokens pensando (4096 por defecto; -1 = sin límite)
@@ -68,6 +72,8 @@
 set -euo pipefail
 
 PORT="${IA_PORT:-8080}"
+HOST="${IA_HOST:-127.0.0.1}"
+KEY_FILE="${IA_KEY_FILE:-$HOME/.config/ia/api-key}"
 CTX="${IA_CTX:-16384}"
 MODELS="$HOME/models"
 DEMO="$MODELS/Bonsai-demo"          # Prism fork for Bonsai; discarded 23 nov 2026, only kept so `ia rm bonsai` can delete it
@@ -435,6 +441,7 @@ banner() {
   echo "=== $1 ==="
   echo "   Chat:  http://localhost:$PORT"
   echo "   API:   http://localhost:$PORT/v1"
+  if [[ -n "${REMOTE:-}" ]]; then echo "   Red:   escucha en $HOST:$PORT, con la clave de $KEY_FILE"; fi
   echo "   Contexto: $CTX tokens · Ctrl+C para parar"
   if [[ -n "$CUR_ID" ]]; then echo "   Para: $(fmt_tags "$CUR_ID")"; fi
   echo
@@ -664,6 +671,22 @@ serve() {
       label="$label · pensar ≤ $IA_THINK"
     fi
   fi
+  # Listening beyond this machine (voxel serving the Mac over the VPN) always needs an API key.
+  # The key stays in a file (--api-key-file), so it never shows up in ps. /health stays open.
+  REMOTE=""
+  case "$HOST" in 127.0.0.1|localhost|::1) ;; *) REMOTE=1 ;; esac
+  if [[ -n "$REMOTE" ]]; then
+    if [[ ! -s "$KEY_FILE" ]]; then
+      echo "✗ IA_HOST=$HOST pide una clave y no hay ninguna en $KEY_FILE."
+      echo "   Créala con: openssl rand -hex 32 | install -D -m 600 /dev/stdin $KEY_FILE"
+      exit 1
+    fi
+    if ! "${SERVER[@]}" --help 2>&1 | grep -q -- "--api-key-file"; then
+      echo "✗ Este servidor no admite --api-key-file. Actualiza llama.cpp (ia update)."
+      exit 1
+    fi
+    args+=(--api-key-file "$KEY_FILE")
+  fi
   stop_text; check_memory
   # -hf downloads without showing progress when the output is not a terminal (ia-bench logs):
   # report it from the cache size. $$ stays the server's PID after exec.
@@ -674,7 +697,7 @@ serve() {
   if [[ "$repo" == /* ]]; then src=(-m "$repo"); fi   # a local GGUF instead of a Hugging Face repo
   if [[ "$repo" == *@*.gguf ]]; then src=(-hfr "${repo%%@*}" -hff "${repo#*@}"); fi   # repo@exact-file.gguf
   exec "${SERVER[@]}" "${src[@]}" ${args[@]+"${args[@]}"} ${SPEC[@]+"${SPEC[@]}"} "$@" \
-    -c "$CTX" -np 1 --port "$PORT" --jinja --alias local \
+    -c "$CTX" -np 1 --host "$HOST" --port "$PORT" --jinja --alias local \
     -fa on --cache-type-k "$kv" --cache-type-v "$kv"
 }
 

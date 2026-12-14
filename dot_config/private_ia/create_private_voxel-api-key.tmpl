@@ -1,0 +1,7 @@
+{{- /* Key for voxel's ia-server (Groot over the VPN), read by OpenCode's "voxel" provider.
+     It lives in gopass (ops/voxel/ia-api-key); voxel keeps its own copy in ~/.config/ia/api-key.
+     create_: written only when missing. To rotate it: new key on voxel, gopass insert -f,
+     delete this file and run chezmoi apply. Skipped without a gopass store (as in pin). */ -}}
+{{- if and (lookPath "gopass") (stat (joinPath .chezmoi.homeDir ".config/gopass/config")) -}}
+{{ gopass "ops/voxel/ia-api-key" | trim }}
+{{- end -}}
