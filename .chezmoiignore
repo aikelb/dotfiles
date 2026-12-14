@@ -8,7 +8,6 @@ packages
 {{ if ne .chezmoi.os "darwin" }}
 # macOS only
 .zshrc
-.config/ia/voxel-api-key
 .local/bin/xcode-clear
 Library
 {{ end }}
@@ -17,4 +16,9 @@ Library
 # Linux only
 .bashrc
 .config/systemd
+{{ end }}
+
+{{ if eq .chezmoi.hostname "voxel" }}
+# voxel makes its own ia key; the other machines get it from gopass
+.config/ia/api-key
 {{ end }}

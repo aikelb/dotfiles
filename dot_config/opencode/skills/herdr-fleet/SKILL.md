@@ -91,7 +91,7 @@ OpenCode…) on any model the user picked. Nothing in this skill is tied to Clau
    customer data, unreleased features, personal or business context, private
    notes: anything the user wouldn't post publicly.
    - It may go to the orchestrator, to OpenAI workers (`openai/` in OpenCode)
-     and to local/local.
+     and to voxel/local.
    - Command Code ZDR workers (`commandcode/…`) get private content only when
      the user grants it explicitly for that task, naming the task (and the
      paths, rule 2). Never by default, never on the orchestrator's own
@@ -113,10 +113,10 @@ OpenCode…) on any model the user picked. Nothing in this skill is tied to Clau
 | Harder task on Command Code, or the cheap model fell short on it | `commandcode/xiaomi/mimo-v2.6-pro` → `commandcode/tencent/hy4-preview` → `commandcode/deepseek/deepseek-v4-pro`; tell the user which one |
 | Hard task the user asked to give to the strongest worker | `commandcode/moonshotai/Kimi-K3.1-Pro`, one task per session (its cached tokens cost ~70x DeepSeek Flash's) |
 | Worker runs out of one **model's** monthly allowance (a limit error that names the model or its allowance, not the plan) | Pre-authorized by the user, no need to ask: the orchestrator switches that worker to the next `commandcode/` model with allowance left, in this order: `deepseek/deepseek-v4.1-flash` → `xiaomi/mimo-v2.6-flash` → `z-ai/glm-5.3-flash` → `minimax/minimax-m3.1-flash` → `tencent/hy4-flash` → `MiniMaxAI/MiniMax-M3` (`/models` in the pane; opencode v2.3+ has no `-m` flag), re-dispatches the task and tells the user which model it moved to and why. |
-| Command Code **plan** window hit: `429 RATE_LIMITED`, "You've reached your 5-hour/weekly usage limit for your plan … resets at <time>" | The whole plan is paused and every `commandcode/` model will fail the same way, so don't switch models. Stop dispatching to Command Code workers, report the reset time (convert to Atlantic/Canary) and keep the work with the orchestrator. No local/local or other provider unless the user asks for it. |
+| Command Code **plan** window hit: `429 RATE_LIMITED`, "You've reached your 5-hour/weekly usage limit for your plan … resets at <time>" | The whole plan is paused and every `commandcode/` model will fail the same way, so don't switch models. Stop dispatching to Command Code workers, report the reset time (convert to Atlantic/Canary) and keep the work with the orchestrator. No voxel/local or other provider unless the user asks for it. |
 | Command Code **free** models (`commandcode-free/…`: Glyph Cluster, Flint, Inkling 2 Small) | Not zero-retention: prompts may be retained or used for training. Never a default, never a fallback (not for allowance-out, not when the plan window is hit). Only when the user explicitly allows them in this session or for this launch, and only for non-sensitive content (public code, generic questions, docs with no private data). Say in the dispatch report that a free model was used. |
 | Always, with Command Code | Never buy credits, turn on auto reload or remove the ZDR header. Never use Muse "Contributor" models (e.g. Muse Spark 1.3 Contributor): they train on request data. A `422 cmd_zdr_no_providers` means that model has no ZDR route: pick another, don't work around it. Any other model switch still follows the Dialog gate. |
-| Privacy-critical, no external egress | local/local (whatever model `ia` is serving) — only if the `ia` server (llama.cpp) is up on port 8080; verify before use |
+| Privacy-critical, no external egress | voxel/local (whatever model `ia` is serving on voxel, over the VPN) — only if it answers (`ia` shows it); verify before use |
 | ChatGPT Plus: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra) | Retention is disabled on the user's ChatGPT Plus subscription, so it covers all of them (confirmed by the user, 03/12/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
 | `zai-org/GLM-5.3` and other `commandcode/` models not ranked above | Only when the user asks for them |
 | Claude, and any pane the user is driving (including the orchestrator's own, `$HERDR_PANE_ID`) | Never dispatch from this skill. Those panes belong to the user |

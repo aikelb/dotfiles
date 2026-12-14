@@ -30,16 +30,7 @@ OpenCode is not in the package lists. Install it with its official script, which
 curl -fsSL https://opencode.ai/v2/install | bash
 ```
 
-`llama.cpp`, used by `ia` on Apple Silicon Macs, is not in the package lists either. Install it with the official llama.app script:
-
-```sh
-curl -LsSf https://llama.app/install.sh | sh
-```
-
-It installs a single `llama` binary in `~/.local/bin`; use `llama serve` instead of `llama-server`.
-It tracks the latest nightly build and can be updated with `llama update`.
-
-On an Omarchy machine with an NVIDIA GPU, `ia` uses llama.cpp built from source with CUDA in `~/llama.cpp` instead (`89` is the RTX 40 series architecture):
+Local models (`ia`) run only on voxel, the Omarchy PC with an RTX 4060; on any other machine `ia` forwards the command to voxel over SSH (`ia say` plays the audio locally). voxel needs llama.cpp built from source with CUDA in `~/llama.cpp` (`89` is the RTX 40 series architecture):
 
 ```sh
 omarchy pkg add cuda cmake git base-devel
@@ -47,6 +38,8 @@ git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
 cmake -S ~/llama.cpp -B ~/llama.cpp/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 -DCMAKE_BUILD_TYPE=Release
 cmake --build ~/llama.cpp/build --config Release -j 6
 ```
+
+The model is served by the user unit `ia-server` (port 8080, API key in `~/.config/ia/api-key`, ufw open only to the VPN): `systemctl --user enable --now ia-server` and `loginctl enable-linger` once. The other machines get the key from gopass (`ops/voxel/ia-api-key`) and use it from OpenCode as `voxel/local`.
 
 `ia update` pulls and rebuilds it. After a system update that changes the NVIDIA driver, reboot before using the GPU.
 
@@ -61,7 +54,7 @@ cmake --build ~/llama.cpp/build --config Release -j 6
 | `dot_gitconfig.tmpl` | Git identity and settings, populated from local data at apply time. |
 | `dot_config/herdr`, `dot_config/opencode` | herdr and OpenCode configuration, status hooks and the `herdr-fleet` skill. Ovis can be added with `herdr plugin install devswha.ovis`. |
 | `dot_config/pin/create_private_config.json.tmpl` | pin client configuration. Created only if missing; see the Secrets section. |
-| `dot_local/bin` | `ia` and `ia-bench` for local models (macOS and Omarchy), `ovis-pair` and `picotron-update` (both OSes), and the macOS-only `xcode-clear`. |
+| `dot_local/bin` | `ia` and `ia-bench` for local models (served on voxel, `ia` works from any machine), `ovis-pair` and `picotron-update` (both OSes), and the macOS-only `xcode-clear`. |
 | `docs/` | Notes, including [Picotron setup and carts](docs/picotron.md). |
 | `content/` | Wallpapers kept in the repository, not deployed. |
 | `archive/windows` | Previous PowerShell setup, not deployed. |

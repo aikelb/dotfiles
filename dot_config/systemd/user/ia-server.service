@@ -1,23 +1,21 @@
-# ia-server — voxel's main model (Groot 19B) for the Mac and other machines on the VPN.
-# Listens on every interface with an API key (~/.config/ia/api-key); ufw only lets the VPN
-# (10.48.237.0/24) reach port 8080. Linux only (see .chezmoiignore).
+# ia-server — the text model of `ia` on voxel, for every machine on the VPN.
+# The model and its settings come from ~/.config/ia/server.env, written by `ia <model>`
+# (Groot 19B when it does not exist). Listens on every interface with an API key
+# (~/.config/ia/api-key); ufw only lets the VPN (10.48.237.0/24) reach port 8080. Linux only.
 #
-#   systemctl --user enable --now ia-server   → start now and at every login
-#   systemctl --user restart ia-server        → back to Groot after `ia <other>` or ia-bench
-#   journalctl --user -u ia-server -f         → server log
-#
-# Running `ia <model>` by hand stops this server (a clean stop, so systemd does not restart it).
+#   ia <model> / ia start / ia stop / ia logs  → use these rather than systemctl
+#   systemctl --user enable --now ia-server    → once, so it starts with voxel
 
 [Unit]
-Description=ia: Groot 19B on port 8080 for the VPN
+Description=ia: text model on port 8080 for the VPN
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=exec
 Environment=IA_HOST=0.0.0.0
-Environment=IA_YES=1
-ExecStart=%h/.local/bin/ia groot19
+EnvironmentFile=-%h/.config/ia/server.env
+ExecStart=%h/.local/bin/ia serve
 Restart=on-failure
 RestartSec=15
 

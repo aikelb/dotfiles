@@ -1,892 +1,113 @@
 #!/usr/bin/env bash
-# ia — lanzador de modelos locales
-# Un solo modelo de texto cargado cada vez, siempre en http://localhost:8080/v1 y con el nombre
-# «local» (--alias local), sea cual sea. OpenCode usa «local/local» y habla con el que esté en marcha.
+# ia — modelos de IA locales, todos en voxel (RTX 4060, Omarchy).
+#
+# Un solo modelo de texto cargado cada vez, servido en el puerto 8080 con el nombre «local»
+# (OpenCode: voxel/local). Lo sirve el servicio de usuario ia-server en voxel, con clave
+# (~/.config/ia/api-key) y abierto solo a la VPN (ufw). La voz va aparte (ia-voice, puerto 8090).
+#
+# Desde el Mac (o cualquier equipo sin llama.cpp compilado) ia reenvía la orden a voxel por SSH;
+# ia say sintetiza en voxel y suena en el equipo desde el que lo lanzas.
 #
 # Uso:
-#   ia              → menú (marca qué modelos están instalados)
-#   ia minicpm5     → MiniCPM5-15B-A2.5B: el modelo principal desde el 10 dic 2026 (sustituye a
-#                     Mellum). MoE de OpenBMB con 2,5B activos para agentes y código (OpenCode),
-#                     Q4_K_S (9,1 GB), ~34 tok/s, buen español. Sin visión. Piensa como mucho 4096.
-#   ia groot19      → Groot-19B-A3B: el principal en voxel desde el 14 dic 2026 (solo Linux). MoE con
-#                     3B activos y MTP, parte de los expertos en la RAM. ia-bench v2: suite 100 (22/22),
-#                     agente 4/4, ~55 tok/s (MiniCPM5 en voxel: suite 91, ~47 tok/s). ia groot19 base → sin MTP.
-#   En pruebas en voxel (solo Linux; ia-bench con el mismo nombre):
-#   ia ornith9      → Ornith-1.5-9B (denso, MTP y visión): entero en la gráfica, ~81 tok/s, suite 92
-#   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
-#   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
-#                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
-#                     (alias: ia voz) · ia voice stop → parar solo la voz
-#   ia say "texto"  → leer un texto en voz alta (también: pbpaste | ia say). Arranca la voz
-#                     en segundo plano si no está en marcha.
-#   ia say -v jeni "texto" → con otra voz de referencia: un nombre de ~/models/voices/<nombre>.wav
-#                     o la ruta de un .wav/.mp3. ia voice list → voces disponibles.
-#   ia tags         → qué modelo usar para cada cosa (etiquetas)
-#   ia tags code    → solo los modelos con esa etiqueta
-#                     (code · agent · chat · vision · docs · ocr · voice)
-#   ia list         → ver qué está instalado y cuánto ocupa
-#   ia rm <modelo>  → borrar un modelo o borrador, pide confirmación
-#                     (minicpm5|ocr|voice; en voxel groot19|ornith9; y los retirados: qwen4|swe9|bonsai27|tiel35|mellum|minicpm5-iq4|minicpm5-dspark|
-#                     groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|qwopus|ornith-dflash|dflash-qwen|
-#                     lfm3-audio|qwen3-tts)
-#   ia stop         → parar todo lo que esté corriendo (también la voz)
-#   ia update       → actualizar llama.cpp (macOS: llama update; Linux: git pull y recompilar ~/llama.cpp)
+#   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
+#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s
+#   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s
+#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s
+#   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
+#   ia <modelo> base    → sin decodificación especulativa (MTP)
+#   ia stop             → parar el modelo y la voz
+#   ia start            → volver a arrancar el último modelo (tras ia stop o ia-bench)
+#   ia logs             → seguir el log del servidor
+#   ia list             → modelos, si están descargados y qué más ocupa la caché
+#   ia tags [etiqueta]  → qué modelo usar para cada cosa (code agent chat vision docs ocr voice)
+#   ia rm <modelo>      → borrar un modelo descargado (pide confirmación)
+#   ia clean            → borrar de la caché lo que no es de ningún modelo de esta lista
+#   ia update           → actualizar y recompilar llama.cpp (~/llama.cpp) y rearrancar
+#   ia voice [stop|list]→ arrancar o parar la voz (Chatterbox), o ver las voces de referencia
+#   ia say [-v voz] "texto" → leer un texto en voz alta (también: pbpaste | ia say)
+#   ia serve [modelo]   → servidor en primer plano (lo usan el servicio e ia-bench)
 #
-# En Linux (voxel, Omarchy) llama.cpp se compila con CUDA en ~/llama.cpp y se usa su llama-server.
+# Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
+#   IA_CTX=65536        → contexto (por defecto el de cada modelo)
+#   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
+#   IA_KV=q4_0          → caché KV más pequeña (q8_0)
+#   IA_CPU_MOE=30       → capas de Groot con los expertos en la RAM (28; súbelo si falta VRAM)
+#   IA_SPEC_N=3         → tokens que propone MTP (2)
+# Otras: IA_REMOTE (equipo al que reenviar, voxel), IA_PORT (8080), IA_HOST (lo pone el servicio:
+# fuera de 127.0.0.1 exige clave), IA_KEY_FILE, IA_VOICE_PORT (8090), IA_VOICE_REF.
 #
-# Modelos descartados (para la revisión de modelos, ver ~/git/ops/docs/revision-modelos.md):
-#   Ornith-1.5 9B (23 nov 2026): bueno, pero pesado y lento para OpenCode (~15 tok/s).
-#   Inkling 2 Mini (23 nov 2026): solo cabe en Q2 y va a ~1,7 tok/s (pide 32 GB).
-#   Mellum2.1 Instruct (26 nov 2026): rápido, pero falla el código sin razonar (19 sobre 100).
-#   Embla 1 (30 nov 2026): solo chat, sin herramientas y código de 5 sobre 100; se quita para
-#     quedarnos con un único modelo de texto centrado en programar en inglés.
-#   MiniCPM5 IQ4_XS y con DSpark (5 dic 2026): IQ4_XS más lento que Q4_K_S ahorrando solo 0,8 GB;
-#     el borrador DSpark frenaba (×0,74, 39 % de aceptación).
-#   Groot-19B-A3B con BigMoeOnEdge (30 nov 2026): acertó todo, pero a 8,3 tok/s en el M4 Air
-#     (todo en la CPU y la caché de expertos encogiéndose por falta de memoria).
-#   Mellum2.1 12B Thinking (10 dic 2026): fue el principal desde el 23 nov (44 tok/s, código 7/7),
-#     pero flojo en español; se retira en favor de MiniCPM5 hasta que haya algo mejor.
-#   Nanbeige4.3-3B (10 dic 2026): con bucle (lee los pesos dos veces por token): 14 tok/s, prompt a
-#     84 tok/s, código 48 sobre 100 y 8,3 GB por la caché KV duplicada; su borrador DFlash2, ×1,26.
-#   En voxel (14 dic 2026, ia-bench v1 y v2): Ternary Bonsai 2.5 27B (código bien, pero 10 tok/s),
-#     Tiel-Coder-35B-A3B (37 tok/s, falla código y usa swap) y SWE-at-Scale-SFT 9B (suite 82, peor que
-#     MiniCPM5 y a la misma velocidad). Qwen4-35B-A3B UD-IQ4_XS (suite 95 frente a 98,5 de Groot,
-#     pero 44 tok/s frente a 57, el prompt a la mitad (~210 tok/s) y 29 GB de RAM).
-#
-# Variables opcionales:
-#   IA_CTX=32768 ia ocr    → cambiar el contexto
-#   IA_PORT=8081 ia ocr    → cambiar el puerto (por defecto 8080)
-#   IA_HOST=0.0.0.0 ia groot19 → servir también fuera del equipo (en voxel, para el Mac por la VPN).
-#                            Exige una clave en ~/.config/ia/api-key (o IA_KEY_FILE); sin IA_HOST solo
-#                            escucha en 127.0.0.1 y no pide clave. En voxel lo lanza el servicio de
-#                            usuario ia-server (systemctl --user status ia-server).
-#   IA_KV=q4_0 ia minicpm5 → caché KV más pequeña si va justo de memoria (por defecto q8_0)
-#   IA_SPEC_N=3            → tokens que propone el borrador (mtp: 2, dflash: 8, dflash2: 7 por defecto)
-#   IA_THINK=8192 ia minicpm5 → límite de tokens pensando (4096 por defecto; -1 = sin límite)
-#   IA_SERVER=/ruta ia …   → usar otro llama-server en vez de «llama serve»
-#   IA_CPU_MOE=30 ia groot19 → capas con los expertos en la RAM (28 por defecto; súbelo si falta VRAM)
-#   IA_YES=1 ia …          → no preguntar nada (lo usa ia-bench)
-#   IA_VOICE_PORT=8091     → puerto de la voz (por defecto 8090)
-#   IA_VOICE_REF=~/x.wav   → voz de referencia para clonar (por defecto ~/models/voices/ibai.wav)
+# Modelos descartados y resultados: ~/git/ops/docs/revision-modelos.md e ia-bench.
 
 set -euo pipefail
 
 PORT="${IA_PORT:-8080}"
-HOST="${IA_HOST:-127.0.0.1}"
-KEY_FILE="${IA_KEY_FILE:-$HOME/.config/ia/api-key}"
-CTX="${IA_CTX:-16384}"
-MODELS="$HOME/models"
-DEMO="$MODELS/Bonsai-demo"          # Prism fork for Bonsai; discarded 23 nov 2026, only kept so `ia rm bonsai` can delete it
-LLAMA_BIN="$(command -v llama || echo "$HOME/.local/bin/llama")"  # llama.cpp normal (llama.app; «llama serve» = llama-server)
-LLAMA_SRC="$HOME/llama.cpp"                                        # Linux: llama.cpp built from source with CUDA
-IS_LINUX=""; [[ "$(uname -s)" == "Linux" ]] && IS_LINUX=1
-
-# Los que se bajan con -hf quedan en una de estas cachés
-HF_CACHES=("$HOME/.cache/huggingface/hub" "$HOME/Library/Caches/llama.cpp")
-
-# Patrones con los que aparece cada modelo en las cachés, y repos
-PAT_9B="Ternary-Bonsai-2-9B"        # discarded 23 nov 2026 (ia rm bonsai)
-PAT_MIMO="bartowski*MiMo-V2.6-Distill-Qwen-9B-GGUF"   # sin «MTP», para no confundirlo con mimo-mtp
-MIMO_REPO="bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF:Q4_K_M"
-PAT_OCR="Xiaomi-OCR-0"
-OCR_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"
-
-# En pruebas (9 nov 2026)
-PAT_MIMO_MTP="VitreousCut*MiMo-V2.6-Distill-Qwen-9B-MTP"
-MIMO_MTP_REPO="VitreousCut/MiMo-V2.6-Distill-Qwen-9B-MTP-GGUF:Q4_K_M"   # el Q4 de bartowski + cabeza MTP
-PAT_DFLASH_QWEN="Qwen3.5-9B-DFlash"
-DFLASH_QWEN_REPO="AtomicChat/Qwen3.5-9B-DFlash-GGUF:Q8_0"               # borrador genérico para Qwen3.5-9B
-PAT_ORNITH="Ornith-1.5-9B-GGUF"
-ORNITH_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"                       # MIT, trae MTP y visión
-PAT_ORNITH_DFLASH="Ornith-1.5-9B-DFlash"
-ORNITH_DFLASH_REPO="abenzerps/Ornith-1.5-9B-DFlash-GGUF:Q4_K_M"
-PAT_QWOPUS="Qwopus3-5-9B-Coder-Flash"
-QWOPUS_REPO="Jackrong/Qwopus3-5-9B-Coder-Flash-GGUF:Q4_K_M"            # Apache 2.0, trae MTP
-
-# Discarded 26 nov 2026 (code 19/100 without reasoning); kept so `ia rm mellum-fast` can clear it
-PAT_MELLUM_FAST="Mellum2.1-12B-A2.5B-Instruct"
-# Mellum2.1 Thinking: main model 23 nov - 10 dec 2026, retired in favour of MiniCPM5; kept for ia rm
-PAT_MELLUM="Mellum2.1-12B-A2.5B-Thinking"   # matches both repos, so ia rm also clears the old download
-# MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0), main model since 10 dec 2026. Needs llama.cpp v1.1.1+.
-# Both quants live in the same repo folder, so has_* looks for the file name inside the caches.
-PAT_MINICPM5="MiniCPM5-15B-A2.5B"
-MINICPM5_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"        # 9,1 GB
-# Discarded 5 dec 2026: IQ4_XS and the official DSpark draft; kept so `ia rm` can clear them
-PAT_MINICPM5_IQ4="MiniCPM5-15B-A2.5B-IQ4_XS"
-MINICPM5_DIR="$MODELS/minicpm5"
-MINICPM5_DSPARK_FILE="$MINICPM5_DIR/MiniCPM5-15B-A2.5B-DSpark.gguf"
-PAT_QWEN4="unsloth--Qwen4-35B-A3B-GGUF"                 # discarded 14 dic 2026, kept for ia rm
-# Voxel round of 14 dec 2026 (Linux only). Each has_* looks for the exact file in the caches.
-GROOT19_REPO="GrootTeam/Groot-19B-A3B-261023-GGUF:Q4_K_M"               # Apache 2.0, 11,7 GB, MTP
-GROOT19_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
-ORNITH9_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"                     # MIT, 5,8 GB + mmproj 0,9 GB, MTP
-ORNITH9_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
-PAT_SWE9="SWE-at-Scale_SWE-at-Scale-SFT-GGUF"            # discarded 14 dic 2026, kept for ia rm
-# Exact file: the quant tag "Q2_0-mtp" would also match PQ2_0-mtp, which upstream llama.cpp cannot load
-PAT_BONSAI27="Ternary-Bonsai-2.5-27B-GGUF"               # discarded 14 dic 2026, kept for ia rm
-PAT_TIEL35="Tiel-Coder-35B-A3B-GGUF-MTP"               # discarded 14 dic 2026, kept for ia rm
-# Inkling 2 Mini (Apache 2.0). unsloth's root GGUFs are for Unsloth Desktop and fail in mainline
-# llama.cpp ("tensor 'blk.24.attn_q.weight' not found"); the mainline ones live in Mainline_Support/
-# with a .gguf_file extension that -hf ignores, so `ia` downloads them by URL into ~/models/inkling.
-INKLING_DIR="$MODELS/inkling"
-INKLING_BASE_URL="https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support"
-INKLING_FILE="Inkling-2-Mini-UD-Q2_K_XL.gguf"          # 9,1 GB
-INKLING_DSPARK_FILE="dspark-Inkling-2-Mini-Q8_0.gguf"   # DSpark draft, 0,5 GB
-PAT_INKLING="unsloth--Inkling-2-Mini-GGUF"              # old non-mainline download, only for ia rm
-
-# Voice (text to speech). Chatterbox Multilingual V3 won the tts-test on 19 nov 2026.
-PAT_VOICE="chatterbox-GGUF"
-VOICE_REPO="ggml-org/chatterbox-GGUF:Q8_0"                              # MIT, 23 languages, voice cloning
 VOICE_PORT="${IA_VOICE_PORT:-8090}"
-VOICE_REF="${IA_VOICE_REF:-$MODELS/voices/ibai.wav}"
-VOICE_LOG="$MODELS/voices/server.log"
-VOICE_MARK="chatterbox-GGUF"   # how the voice server is told apart from the text models in `ps`
-# Discarded in the tts-test (19 nov 2026); only listed so `ia rm` can delete them
-PAT_LFM3A="LFM3-Audio-2B-GGUF"
-PAT_QWEN3TTS="Qwen3-TTS-12Hz-1.7B-Base-GGUF"
-
-# Embla 1: discarded 30 nov 2026 (chat only, no tools); kept so `ia rm embla` can clear it
-PAT_EMBLA="sevren-ai--Embla1-4bit"
-EMBLA_DIR="$MODELS/embla-metal"
-
-# Groot-19B-A3B on BigMoeOnEdge: discarded 30 nov 2026 (8,3 tok/s); kept so `ia rm groot` can clear it
-GROOT_DIR="$MODELS/groot"
-GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
-
-# Qwen3.5-based 9B models (Ornith, SWE-at-Scale): thinking mode
-SAMPLING_QWEN35=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
-# Qwen4 model card, thinking mode (also Groot, Bonsai 2.5 and Tiel-Coder)
-SAMPLING_QWEN4=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
-# MiniCPM5 model card, thinking mode (general tasks)
-SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
-
-# ---------- finalidad de cada modelo (etiquetas) ----------
-# Cambia aquí las etiquetas cuando decidas para qué queda cada modelo.
-#   code    programar con agentes (OpenCode)
-#   agent   agente general (Hermes), llamadas a herramientas
-#   chat    conversar y redactar
-#   vision  entender imágenes
-#   docs    leer documentos y extraer datos
-#   ocr     pasar documentos a texto, muy rápido
-#   voice   leer textos en voz alta (texto a voz)
+REMOTE="${IA_REMOTE:-voxel}"
+LLAMA_SRC="$HOME/llama.cpp"
+SERVER="${IA_SERVER:-$LLAMA_SRC/build/bin/llama-server}"
+CONF="$HOME/.config/ia"
+ENV_FILE="$CONF/server.env"     # model and settings of the last «ia <model>» (read by ia-server)
+KEY_FILE="${IA_KEY_FILE:-$CONF/api-key}"
+HF_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
+VOICES="$HOME/models/voices"
+VOICE_REF="${IA_VOICE_REF:-$VOICES/ibai.wav}"
+SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_SPEC_N"
+MODEL_IDS="groot19 minicpm5 ornith9 ocr"
 ALL_TAGS="code agent chat vision docs ocr voice"
-MODEL_IDS="minicpm5 ocr voice"
-[[ -n "$IS_LINUX" ]] && MODEL_IDS="groot19 ornith9 $MODEL_IDS"
 
-tags_of() {
-  case "$1" in
-    minicpm5) echo "code agent chat" ;;
-    groot19) echo "code agent chat" ;;
-    ornith9) echo "code agent chat vision docs" ;;
-    ocr)    echo "ocr docs" ;;
-    voice)  echo "voice" ;;
-  esac
+# ---------- client: everything runs on voxel ----------
+
+ssh_remote() {  # ssh to voxel reusing one connection (ia say opens one per sentence)
+  mkdir -p "$HOME/.ssh/sockets"
+  ssh -o ControlMaster=auto -o ControlPath="$HOME/.ssh/sockets/ia-%C" -o ControlPersist=10m "$@"
 }
 
-name_of() {
-  case "$1" in
-    minicpm5) echo "MiniCPM5 15B · MoE 2,5B activos, 64K" ;;
-    groot19) echo "Groot 19B · MoE 3B activos, MTP, 32K" ;;
-    ornith9) echo "Ornith-1.5 9B · denso, MTP, visión, 32K" ;;
-    ocr)    echo "Xiaomi-OCR-0" ;;
-    voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
-  esac
-}
-
-testing_of() {  # modelos que aún están en pruebas
-  case "$1" in ornith9) return 0 ;; *) return 1 ;; esac
-}
-
-fmt_tags() {
-  local t out=""
-  for t in $(tags_of "$1"); do out="$out #$t"; done
-  echo "${out# }"
-}
-
-tag_desc() {
-  case "$1" in
-    code)   echo "programar con agentes (OpenCode)" ;;
-    agent)  echo "agente general y herramientas (Hermes)" ;;
-    chat)   echo "conversar y redactar" ;;
-    vision) echo "entender imágenes" ;;
-    docs)   echo "leer documentos y extraer datos" ;;
-    ocr)    echo "documentos a texto, muy rápido" ;;
-    voice)  echo "leer textos en voz alta" ;;
-  esac
-}
-
-norm_tag() {  # acepta también los nombres en español: «código», «programar», «documentos»…
-  case "$(echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^#//')" in
-    code|coding|codigo|código|programar) echo code ;;
-    agent|agents|agente|agentes|hermes|tools|herramientas) echo agent ;;
-    chat|write|writing|redactar|redaccion|redacción|escribir) echo chat ;;
-    vision|image|images|visión|imagen|imagenes|imágenes) echo vision ;;
-    docs|doc|documents|documento|documentos) echo docs ;;
-    ocr|transcribir) echo ocr ;;
-    voice|voz|tts|speech|say|hablar|leer) echo voice ;;
-    *) echo "" ;;
-  esac
-}
-
-installed_id() {
-  case "$1" in
-    minicpm5) has_minicpm5 ;;
-    groot19) has_groot19 ;;
-    ornith9) has_ornith9 ;;
-    ocr)    has_ocr ;;
-    voice)  has_voice ;;
-  esac
-}
-
-show_tag() {  # $1 = etiqueta normalizada
-  local id found="" ok extra
-  echo "#$1 — $(tag_desc "$1")"
-  for id in $MODEL_IDS; do
-    case " $(tags_of "$id") " in *" $1 "*) ;; *) continue ;; esac
-    found=1
-    if installed_id "$id"; then ok="✓"; else ok="↓"; fi
-    extra=""
-    if testing_of "$id"; then extra=" (en pruebas)"; fi
-    printf "   %s ia %-7s %s%s\n" "$ok" "$id" "$(name_of "$id")" "$extra"
+remote_cmd() {  # quoted «env IA_X=… .local/bin/ia args…» for the remote shell
+  local cmd="" v
+  for v in $SETTINGS IA_VOICE_REF; do
+    if [[ -n "${!v:-}" ]]; then cmd="$cmd $v=$(printf '%q' "${!v}")"; fi
   done
-  [[ -n "$found" ]] || echo "   (ningún modelo)"
+  [[ -z "$cmd" ]] || cmd="env$cmd"
+  cmd="$cmd .local/bin/ia"
+  for v in "$@"; do cmd="$cmd $(printf '%q' "$v")"; done
+  echo "$cmd"
 }
 
-by_tag() {  # ia tags [tag]
-  local t
-  if [[ -z "${1:-}" ]]; then
-    for t in $ALL_TAGS; do show_tag "$t"; echo; done
-    echo "✓ instalado · ↓ se descarga la primera vez"
-    return 0
-  fi
-  t="$(norm_tag "$1")"
-  if [[ -z "$t" ]]; then
-    echo "No conozco la etiqueta «$1». Opciones: $ALL_TAGS"
-    exit 1
-  fi
-  show_tag "$t"
-}
-
-CUR_ID=""   # modelo que se está lanzando (para mostrar sus etiquetas)
-
-if [[ -n "${IA_SERVER:-}" ]]; then
-  SERVER=("$IA_SERVER")
-elif [[ -x "$LLAMA_BIN" ]]; then
-  SERVER=("$LLAMA_BIN" serve)
-elif [[ -x "$LLAMA_SRC/build/bin/llama-server" ]]; then
-  SERVER=("$LLAMA_SRC/build/bin/llama-server")
-else
-  SERVER=("$LLAMA_BIN" serve)
-fi
-
-# ---------- comprobaciones ----------
-
-in_hf_cache() {  # $1 = patrón
-  local d
-  for d in "${HF_CACHES[@]}"; do
-    [[ -d "$d" ]] || continue
-    if find "$d" -maxdepth 1 -iname "*$1*" 2>/dev/null | grep -q .; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-in_hf_cache_file() {  # $1 = file name pattern, searched inside the caches (not only the top level)
-  local d
-  for d in "${HF_CACHES[@]}"; do
-    [[ -d "$d" ]] || continue
-    if find "$d" -maxdepth 6 -iname "*$1*" ! -iname "*.downloadInProgress" ! -iname "*.incomplete" \
-        ! -iname "*.part" 2>/dev/null | grep -q .; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-has_9b()     { in_hf_cache "$PAT_9B" || [[ -d "$DEMO" ]]; }
-has_mellum()  { in_hf_cache "$PAT_MELLUM"; }
-has_minicpm5()        { in_hf_cache_file "MiniCPM5-15B-A2.5B-Q4_K_S.gguf"; }
-has_qwen4()           { in_hf_cache "$PAT_QWEN4"; }
-has_groot19()         { in_hf_cache_file "$GROOT19_FILE"; }
-has_ornith9()         { in_hf_cache_file "$ORNITH9_FILE"; }
-has_swe9()            { in_hf_cache "$PAT_SWE9"; }
-has_bonsai27()        { in_hf_cache "$PAT_BONSAI27"; }
-has_tiel35()          { in_hf_cache "$PAT_TIEL35"; }
-has_minicpm5_iq4()    { in_hf_cache_file "$PAT_MINICPM5_IQ4"; }
-has_minicpm5_dspark() { [[ -f "$MINICPM5_DSPARK_FILE" ]]; }
-has_mellum_fast() { in_hf_cache "$PAT_MELLUM_FAST"; }
-has_inkling() { [[ -f "$INKLING_DIR/$INKLING_FILE" ]]; }
-has_mimo()   { in_hf_cache "$PAT_MIMO"; }
-has_ocr()    { in_hf_cache "$PAT_OCR"; }
-has_mimo_mtp()      { in_hf_cache "$PAT_MIMO_MTP"; }
-has_dflash_qwen()   { in_hf_cache "$PAT_DFLASH_QWEN"; }
-has_ornith()        { in_hf_cache "$PAT_ORNITH"; }
-has_ornith_dflash() { in_hf_cache "$PAT_ORNITH_DFLASH"; }
-has_qwopus()        { in_hf_cache "$PAT_QWOPUS"; }
-has_embla()         { in_hf_cache "$PAT_EMBLA" || [[ -d "$EMBLA_DIR" ]]; }
-has_groot()         { [[ -f "$GROOT_DIR/$GROOT_FILE" ]]; }
-has_voice()         { in_hf_cache "$PAT_VOICE"; }
-has_lfm3a()         { in_hf_cache "$PAT_LFM3A"; }
-has_qwen3tts()      { in_hf_cache "$PAT_QWEN3TTS"; }
-
-old_installed() {
-  case "$1" in
-    mimo)          has_mimo ;;
-    qwen4)         has_qwen4 ;;
-    swe9)          has_swe9 ;;
-    bonsai27)      has_bonsai27 ;;
-    tiel35)        has_tiel35 ;;
-    mellum)        has_mellum ;;
-    mellum-fast)   has_mellum_fast ;;
-    minicpm5-iq4)  has_minicpm5_iq4 ;;
-    minicpm5-dspark) has_minicpm5_dspark ;;
-    embla)         has_embla ;;
-    groot)         has_groot ;;
-    mimo-mtp)      has_mimo_mtp ;;
-    qwopus)        has_qwopus ;;
-    ornith)        has_ornith ;;
-    inkling)       has_inkling || in_hf_cache "$PAT_INKLING" ;;
-    ornith-dflash) has_ornith_dflash ;;
-    dflash-qwen)   has_dflash_qwen ;;
-    bonsai)        has_9b ;;
-    lfm3-audio)    has_lfm3a ;;
-    qwen3-tts)     has_qwen3tts ;;
-    *) return 1 ;;
-  esac
-}
-
-mark() {  # $1 = función de comprobación, $2 = tamaño aproximado de descarga
-  if "$1"; then echo "✓"; else echo "↓ se descargará (~$2)"; fi
-}
-
-list_installed() {
-  echo "Modelos:"
-  if [[ -n "$IS_LINUX" ]]; then
-    echo "  groot19 $(mark has_groot19 '11,7 GB')   $(fmt_tags groot19) (principal en voxel)"
-    echo "  ornith9 $(mark has_ornith9 '6,7 GB')   $(fmt_tags ornith9) (en pruebas)"
-  fi
-  echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
-  echo "  ocr     $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
-  echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
-  echo
-  # Descartados en ia-bench (9 nov 2026): solo salen si siguen en disco, para borrarlos con ia rm
-  local old="" id
-  for id in qwen4 swe9 bonsai27 tiel35 mellum minicpm5-iq4 minicpm5-dspark groot embla mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
-    if [[ -n "$IS_LINUX" && "$id" == ornith ]]; then continue; fi
-    if old_installed "$id"; then old="$old $id"; fi
-  done
-  if [[ -n "$old" ]]; then
-    echo "Retirados que siguen en disco (ia rm <nombre> para borrarlos):"
-    for id in $old; do echo "  $id"; done
-    echo
-  fi
-  echo "Espacio ocupado:"
-  du -sh "$MODELS"/* "${HF_CACHES[@]}" 2>/dev/null | sort -h | sed 's/^/  /' || true
-}
-
-# ---------- utilidades ----------
-
-server_pids() {  # $1 = all|text|voice; prints the PIDs of running model servers
-  local which="$1" p pid cmd
-  for p in "llama-server" "llama serve"; do
-    for pid in $(pgrep -f "$p" 2>/dev/null || true); do
-      cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
-      [[ -n "$cmd" ]] || continue
-      case "$which:$cmd" in
-        all:*) ;;
-        voice:*"$VOICE_MARK"*) ;;
-        voice:*) continue ;;
-        text:*"$VOICE_MARK"*) continue ;;
-      esac
-      echo "$pid"
-    done
-  done | sort -u
-}
-
-stop_servers() {  # $1 = all|text|voice, $2 = message
-  local pids
-  pids="$(server_pids "$1")"
-  [[ -n "$pids" ]] || return 0
-  echo "→ $2"
-  # shellcheck disable=SC2086
-  kill $pids 2>/dev/null || true
-  sleep 2
-}
-
-stop_all()   { stop_servers all   "Parando lo que estaba en marcha…"; }
-stop_text()  { stop_servers text  "Parando el modelo que estaba en marcha…"; }   # leaves the voice running
-stop_voice() { stop_servers voice "Parando la voz…"; }
-
-check_memory() {
-  if pgrep -fi "mlx ?studio|vmlx" >/dev/null 2>&1; then
-    echo "⚠️  MLX Studio está abierto y puede estar ocupando memoria."
-    if [[ -z "${IA_YES:-}" ]]; then
-      read -r -p "   ¿Continuar igualmente? [s/N] " r
-      [[ "$r" =~ ^[sS]$ ]] || exit 1
-    fi
-  fi
-  if [[ -n "$IS_LINUX" ]]; then
-    echo "   Swap ahora: $(free -h | awk '/^Swap/ {print $3 " usados de " $2}')"
-    if command -v nvidia-smi >/dev/null 2>&1; then
-      echo "   GPU: $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null || echo '?')"
-    fi
-  else
-    echo "   Swap ahora: $(sysctl -n vm.swapusage)"
-  fi
-}
-
-banner() {
-  echo
-  echo "=== $1 ==="
-  echo "   Chat:  http://localhost:$PORT"
-  echo "   API:   http://localhost:$PORT/v1"
-  if [[ -n "${REMOTE:-}" ]]; then echo "   Red:   escucha en $HOST:$PORT, con la clave de $KEY_FILE"; fi
-  echo "   Contexto: $CTX tokens · Ctrl+C para parar"
-  if [[ -n "$CUR_ID" ]]; then echo "   Para: $(fmt_tags "$CUR_ID")"; fi
-  echo
-}
-
-cache_mb() {  # MB used by the Hugging Face caches (where -hf downloads go)
-  { du -sm "${HF_CACHES[@]}" 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}'   # a missing cache must not trip set -e
-}
-
-watch_download() {  # background: prints download progress until the model is cached or the server exits
-  local pid="$1" start now prev
-  start="$(cache_mb)"; prev="$start"
-  while kill -0 "$pid" 2>/dev/null; do
-    sleep 15
-    if installed_id "$CUR_ID"; then
-      echo "   ✓ Descarga de $CUR_ID completa ($(awk -v a="$start" -v b="$(cache_mb)" 'BEGIN {printf "%.1f", (b - a) / 1024}') GB)"
-      return 0
-    fi
-    now="$(cache_mb)"
-    awk -v id="$CUR_ID" -v a="$start" -v b="$now" -v p="$prev" \
-      'BEGIN {printf "   ↓ Descargando %s: %.1f GB (%.0f MB/s)\n", id, (b - a) / 1024, (b - p) / 15}'
-    prev="$now"
-  done
-}
-
-need() {
-  [[ -e "$1" ]] || { echo "✗ No encuentro $1"; exit 1; }
-}
-
-# ---------- borrar ----------
-
-TARGETS=()
-
-collect_cache() {  # añade a TARGETS lo que haya en las cachés con ese patrón
-  local d f
-  for d in "${HF_CACHES[@]}"; do
-    [[ -d "$d" ]] || continue
-    while IFS= read -r f; do
-      TARGETS+=("$f")
-    done < <(find "$d" -maxdepth 1 -iname "*$1*" 2>/dev/null)
-  done
-}
-
-collect_cache_files() {  # adds files matching $1 anywhere in the caches, plus the blobs their links point to
-  local d f t
-  for d in "${HF_CACHES[@]}"; do
-    [[ -d "$d" ]] || continue
-    while IFS= read -r f; do
-      if [[ -L "$f" ]]; then
-        t="$(cd "$(dirname "$f")" && cd "$(dirname "$(readlink "$f")")" && pwd)/$(basename "$(readlink "$f")")"
-        [[ -e "$t" ]] && TARGETS+=("$t")
-      fi
-      TARGETS+=("$f")
-    done < <(find "$d" -maxdepth 6 -iname "*$1*" 2>/dev/null)
-  done
-}
-
-add_if_exists() {
-  local p
-  for p in "$@"; do
-    if [[ -e "$p" ]]; then TARGETS+=("$p"); fi
-  done
-}
-
-delete_model() {  # $1 = mimo|9b|ocr
-  TARGETS=()
-  local label
-  case "$1" in
-    mimo)   label="MiMo-V2.6 9B";  collect_cache "$PAT_MIMO" ;;
-    bonsai|9b|hermes) label="Bonsai 2 9B y el fork de Prism (~/models/Bonsai-demo)"; collect_cache "$PAT_9B"; add_if_exists "$DEMO" ;;
-    mellum)        label="Mellum2.1 12B Thinking (retirado el 10 dic 2026)"; collect_cache "$PAT_MELLUM" ;;
-    qwen4)         label="Qwen4-35B-A3B (descartado; modelo y tabla PLE)"; collect_cache "$PAT_QWEN4" ;;
-    groot19)       label="Groot-19B-A3B Q4_K_M";            collect_cache_files "$GROOT19_FILE" ;;
-    ornith9)       label="Ornith-1.5 9B (modelo y visión)"; collect_cache "$PAT_ORNITH" ;;
-    swe9)          label="SWE-at-Scale-SFT 9B (descartado)";  collect_cache "$PAT_SWE9" ;;
-    bonsai27)      label="Ternary Bonsai 2.5 27B (descartado)"; collect_cache "$PAT_BONSAI27" ;;
-    tiel35)        label="Tiel-Coder-35B-A3B (descartado)";   collect_cache "$PAT_TIEL35" ;;
-    minicpm5)      label="MiniCPM5-15B-A2.5B (todas las cuantizaciones y el borrador DSpark)"; collect_cache "$PAT_MINICPM5"; add_if_exists "$MINICPM5_DIR" ;;
-    minicpm5-iq4)  label="MiniCPM5 IQ4_XS (descartado; el Q4_K_S se conserva)"; collect_cache_files "$PAT_MINICPM5_IQ4" ;;
-    minicpm5-dspark) label="borrador DSpark de MiniCPM5 (descartado)"; add_if_exists "$MINICPM5_DIR" ;;
-    mellum-fast)   label="Mellum2.1 12B Instruct (descartado)"; collect_cache "$PAT_MELLUM_FAST" ;;
-    inkling)       label="Inkling 2 Mini (y su borrador)";  collect_cache "$PAT_INKLING"; add_if_exists "$INKLING_DIR" "$MODELS/drafts" ;;
-    ocr)    label="Xiaomi-OCR-0";  collect_cache "$PAT_OCR" ;;
-    mimo-mtp)      label="MiMo con MTP (VitreousCut)";      collect_cache "$PAT_MIMO_MTP" ;;
-    dflash-qwen)   label="borrador DFlash de Qwen3.5-9B";   collect_cache "$PAT_DFLASH_QWEN" ;;
-    ornith)        label="Ornith-1.5 9B (descartado)";      collect_cache "$PAT_ORNITH" ;;
-    ornith-dflash) label="borrador DFlash de Ornith";       collect_cache "$PAT_ORNITH_DFLASH" ;;
-    qwopus)        label="Qwopus3.5 9B Coder Flash";        collect_cache "$PAT_QWOPUS" ;;
-    embla)         label="Embla 1 (descartado: modelo y motor embla-metal)"; collect_cache "$PAT_EMBLA"; add_if_exists "$EMBLA_DIR" ;;
-    groot)         label="Groot-19B-A3B (descartado, ~/models/groot)"; add_if_exists "$GROOT_DIR" ;;
-    voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
-    lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
-    qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [minicpm5|groot19|ornith9|ocr|voice|qwen4|swe9|bonsai27|tiel35|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
-  esac
-
-  if [[ ${#TARGETS[@]} -eq 0 ]]; then
-    echo "No hay nada de $label instalado."
-    return 0
-  fi
-
-  echo "Se borrará ($label):"
-  du -sh "${TARGETS[@]}" 2>/dev/null | sed 's/^/  /' || true
-  read -r -p "¿Borrar definitivamente? (no pasa por la Papelera) [s/N] " r
-  if [[ "$r" =~ ^[sS]$ ]]; then
-    stop_all
-    rm -rf "${TARGETS[@]}"
-    echo "✓ $label borrado. Se volverá a descargar si lo lanzas otra vez."
-  else
-    echo "Cancelado."
-  fi
-}
-
-delete_menu() {
-  echo "¿Qué modelo borro?"
-  has_mimo   && echo "  1) MiMo-V2.6 9B"
-  has_9b     && echo "  2) Bonsai 2 9B y fork de Prism (descartado)"
-  has_ocr    && echo "  3) Xiaomi-OCR-0"
-  has_ornith && echo "  4) Ornith-1.5 9B"
-  has_qwopus && echo "  5) Qwopus3.5 9B Coder Flash"
-  has_mimo_mtp && echo "  6) MiMo con MTP"
-  has_ornith_dflash && echo "  7) Borrador DFlash de Ornith"
-  has_dflash_qwen && echo "  8) Borrador DFlash de Qwen3.5-9B"
-  has_voice && echo "  9) Chatterbox (voz)"
-  has_lfm3a && echo "  10) LFM3-Audio 2B (voz descartada)"
-  has_qwen3tts && echo "  11) Qwen3-TTS 1.7B (voz descartada)"
-  has_mellum && echo "  12) Mellum2.1 12B (retirado)"
-  has_inkling && echo "  13) Inkling 2 Mini"
-  has_groot && echo "  14) Groot-19B-A3B (descartado)"
-  has_embla && echo "  15) Embla 1 (descartado)"
-  { has_minicpm5 || has_minicpm5_iq4 || has_minicpm5_dspark; } && echo "  16) MiniCPM5 15B (todo)"
-  has_minicpm5_iq4 && echo "  17) MiniCPM5 IQ4_XS (descartado)"
-  has_minicpm5_dspark && echo "  18) Borrador DSpark de MiniCPM5 (descartado)"
-  has_qwen4 && echo "  19) Qwen4-35B-A3B (descartado)"
-  echo "  q) Volver"
-  read -r -p "> " opt
-  case "$opt" in
-    1) delete_model mimo ;;
-    2) delete_model bonsai ;;
-    3) delete_model ocr ;;
-    4) delete_model ornith ;;
-    5) delete_model qwopus ;;
-    6) delete_model mimo-mtp ;;
-    7) delete_model ornith-dflash ;;
-    8) delete_model dflash-qwen ;;
-    9) delete_model voice ;;
-    10) delete_model lfm3-audio ;;
-    11) delete_model qwen3-tts ;;
-    12) delete_model mellum ;;
-    13) delete_model inkling ;;
-    14) delete_model groot ;;
-    15) delete_model embla ;;
-    16) delete_model minicpm5 ;;
-    17) delete_model minicpm5-iq4 ;;
-    18) delete_model minicpm5-dspark ;;
-    19) delete_model qwen4 ;;
-    *) exit 0 ;;
-  esac
-}
-
-# ---------- decodificación especulativa ----------
-
-SPEC=()
-SPEC_LABEL=""
-
-check_spec() {  # $1 = tipo de --spec-type
-  if ! "${SERVER[@]}" --help 2>&1 | grep -q -- "$1"; then
-    echo "✗ Este servidor no conoce --spec-type $1."
-    echo "  Actualiza llama.cpp (llama update)."
-    exit 1
-  fi
-}
-
-spec_args() {  # $1 = modo (vacío|none|mtp|dflash|dflash2|dspark|ngram), $2 = repo del borrador, $3 = modos válidos
-  SPEC=(); SPEC_LABEL=""
-  local mode="$1" draft="$2" ok=" $3 "
-  case "$mode" in ""|none) return 0 ;; esac
-  if [[ "$ok" != *" $mode "* ]]; then
-    echo "✗ Modo «${mode}» no disponible para este modelo. Opciones: $3"
-    exit 1
-  fi
-  case "$mode" in
-    mtp)
-      check_spec draft-mtp
-      SPEC=(--spec-type draft-mtp --spec-draft-n-max "${IA_SPEC_N:-2}")
-      SPEC_LABEL="MTP (n=${IA_SPEC_N:-2})" ;;
-    dflash)
-      check_spec draft-dflash
-      SPEC=(-hfd "$draft" --spec-type draft-dflash --spec-draft-n-max "${IA_SPEC_N:-8}")
-      SPEC_LABEL="DFlash (n=${IA_SPEC_N:-8})" ;;
-    dflash2)
-      check_spec draft-dflash2
-      SPEC=(-hfd "$draft" --spec-type draft-dflash2 --spec-draft-n-max "${IA_SPEC_N:-7}")
-      SPEC_LABEL="DFlash2 (n=${IA_SPEC_N:-7})" ;;
-    dspark)
-      check_spec draft-dspark
-      if [[ -f "$draft" ]]; then SPEC=(--spec-draft-model "$draft"); else SPEC=(-hfd "$draft"); fi
-      SPEC+=(--spec-type draft-dspark --spec-draft-n-max "${IA_SPEC_N:-8}")
-      SPEC_LABEL="DSpark (n=${IA_SPEC_N:-8})" ;;
-    ngram)
-      check_spec ngram-mod
-      SPEC=(--spec-type ngram-mod)
-      SPEC_LABEL="ngram-mod" ;;
-  esac
-}
-
-# serve ETIQUETA REPO MODO REPO_BORRADOR MODOS_VÁLIDOS [argumentos extra de llama-server…]
-serve() {
-  local label="$1" repo="$2" mode="$3" draft="$4" modes="$5"; shift 5
-  need "${SERVER[0]}"
-  CTX="${IA_CTX:-65536}"
-  local kv="${IA_KV:-q8_0}" args=()
-  spec_args "$mode" "$draft" "$modes"
-  # Sin visión si se pide, o en modo especulativo (salvo IA_VISION=1)
-  if [[ -n "${IA_NOVISION:-}" ]] || { [[ -n "$SPEC_LABEL" ]] && [[ -z "${IA_VISION:-}" ]]; }; then
-    args+=(--no-mmproj)
-  fi
-  # Límite de razonamiento: al agotarse, el modelo cierra el bloque de pensar y responde
-  if [[ -n "${IA_THINK:-}" ]]; then
-    if ! "${SERVER[@]}" --help 2>&1 | grep -q -- "--reasoning-budget-message"; then
-      echo "✗ Este servidor no admite un presupuesto de razonamiento en tokens. Actualiza llama.cpp (llama update)."
-      exit 1
-    fi
-    args+=(--reasoning-budget "$IA_THINK")
-    if [[ "$IA_THINK" != "-1" && "$IA_THINK" != "0" ]]; then
-      args+=(--reasoning-budget-message "I have thought enough; writing the answer now.")
-      label="$label · pensar ≤ $IA_THINK"
-    fi
-  fi
-  # Listening beyond this machine (voxel serving the Mac over the VPN) always needs an API key.
-  # The key stays in a file (--api-key-file), so it never shows up in ps. /health stays open.
-  REMOTE=""
-  case "$HOST" in 127.0.0.1|localhost|::1) ;; *) REMOTE=1 ;; esac
-  if [[ -n "$REMOTE" ]]; then
-    if [[ ! -s "$KEY_FILE" ]]; then
-      echo "✗ IA_HOST=$HOST pide una clave y no hay ninguna en $KEY_FILE."
-      echo "   Créala con: openssl rand -hex 32 | install -D -m 600 /dev/stdin $KEY_FILE"
-      exit 1
-    fi
-    if ! "${SERVER[@]}" --help 2>&1 | grep -q -- "--api-key-file"; then
-      echo "✗ Este servidor no admite --api-key-file. Actualiza llama.cpp (ia update)."
-      exit 1
-    fi
-    args+=(--api-key-file "$KEY_FILE")
-  fi
-  stop_text; check_memory
-  # -hf downloads without showing progress when the output is not a terminal (ia-bench logs):
-  # report it from the cache size. $$ stays the server's PID after exec.
-  if [[ -n "$CUR_ID" ]] && ! installed_id "$CUR_ID"; then watch_download "$$" & fi
-  if [[ -n "$SPEC_LABEL" ]]; then label="$label · $SPEC_LABEL"; fi
-  banner "$label · caché KV $kv"
-  local src=(-hf "$repo")
-  if [[ "$repo" == /* ]]; then src=(-m "$repo"); fi   # a local GGUF instead of a Hugging Face repo
-  if [[ "$repo" == *@*.gguf ]]; then src=(-hfr "${repo%%@*}" -hff "${repo#*@}"); fi   # repo@exact-file.gguf
-  exec "${SERVER[@]}" "${src[@]}" ${args[@]+"${args[@]}"} ${SPEC[@]+"${SPEC[@]}"} "$@" \
-    -c "$CTX" -np 1 --host "$HOST" --port "$PORT" --jinja --alias local \
-    -fa on --cache-type-k "$kv" --cache-type-v "$kv"
-}
-
-# ---------- lanzar ----------
-
-run_minicpm5() {
-  # MiniCPM5-15B-A2.5B (OpenBMB, Apache 2.0): MoE 15B, 2,5B active, text only, built for on-device
-  # agents (coding, tools). Thinks by default. Main model since 10 dec 2026 (replaces Mellum).
-  # ia-bench 5 dec: everything at 100 like Mellum, ~34 tok/s vs 44, 9,3 GB; better Spanish.
-  # bartowski's Q4_K_S. Sampling from the model card (thinking mode). Thinks up to 4096 tokens.
-  CUR_ID=minicpm5
-  local mode="${1:-none}"
-  case "$mode" in
-    none|base) ;;
-    iq4|dspark) echo "«ia minicpm5 ${mode}» se descartó el 5 dic 2026 (más lento). Para borrarlo: ia rm minicpm5-${mode}"; exit 1 ;;
-    *) echo "Uso: ia minicpm5"; exit 1 ;;
-  esac
-  IA_THINK="${IA_THINK:-4096}"
-  IA_NOVISION=1
-  has_minicpm5 || echo "↓ Primera vez: descargando MiniCPM5 15B Q4_K_S (~9,1 GB)…"
-  serve "MiniCPM5 15B (Q4_K_S)" "$MINICPM5_REPO" none "" "" "${SAMPLING_MINICPM5[@]}"
-}
-
-# Shared by the voxel round: Linux only, 32K, thinking budget 4096, no vision unless asked.
-linux_only() {
-  if [[ -z "$IS_LINUX" ]]; then
-    echo "«ia $1» está pensado para voxel (RTX 4060); en este Mac no cabe o va demasiado lento."; exit 1
-  fi
-}
-
-run_groot19() {
-  # Groot-19B-A3B (GrootTeam, Apache 2.0): qwen35moe, 19B with 3B active and an MTP head. Perfect in
-  # ia-bench on the Mac (30 nov) but at 8,3 tok/s through an SSD expert engine; here with stock
-  # llama.cpp, the shared layers and some experts on the GPU and the rest of the experts in RAM.
-  CUR_ID=groot19; linux_only groot19
-  local mode="${1:-${IA_SPEC:-mtp}}"; [[ "$mode" == base ]] && mode=none
-  IA_THINK="${IA_THINK:-4096}"; IA_NOVISION=1; IA_CTX="${IA_CTX:-32768}"
-  has_groot19 || echo "↓ Primera vez: descargando Groot-19B-A3B Q4_K_M (~11,7 GB)…"
-  serve "Groot 19B-A3B (Q4_K_M)" "$GROOT19_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN4[@]}" \
-    -ngl 99 --n-cpu-moe "${IA_CPU_MOE:-28}" -b 2048 -ub 2048
-}
-
-run_ornith9() {
-  # Ornith-1.5-9B (MIT): dense qwen35 with MTP and vision. Code 7/7 and documents 100 on the Mac (23
-  # nov), dropped only for speed (~15 tok/s); here it fits whole on the GPU. Vision stays on with MTP.
-  CUR_ID=ornith9; linux_only ornith9
-  local mode="${1:-${IA_SPEC:-mtp}}"; [[ "$mode" == base ]] && mode=none
-  IA_THINK="${IA_THINK:-4096}"; IA_VISION=1; IA_CTX="${IA_CTX:-32768}"
-  has_ornith9 || echo "↓ Primera vez: descargando Ornith-1.5 9B Q4_K_M con visión (~6,7 GB)…"
-  serve "Ornith-1.5 9B (Q4_K_M)" "$ORNITH9_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN35[@]}" -ngl 99
-}
-
-update_llama() {
-  if [[ -n "$IS_LINUX" ]]; then
-    [[ -d "$LLAMA_SRC/.git" ]] || { echo "✗ No encuentro $LLAMA_SRC (clónalo y compílalo con CUDA primero)"; exit 1; }
-    git -C "$LLAMA_SRC" pull --ff-only
-    cmake --build "$LLAMA_SRC/build" --config Release -j "$(nproc)"
-    "$LLAMA_SRC/build/bin/llama-server" --version 2>&1 | grep -i version || true
-  else
-    need "$LLAMA_BIN"
-    "$LLAMA_BIN" update
-  fi
-}
-
-run_ocr() {
-  # Xiaomi-OCR-0 (0,8B, Apache 2.0). Q6_K + visión (~0,9 GB).
-  # Prompt recomendado: "Extract all information from the main body of the document
-  # image and represent it in markdown format…" (ver ia-bench).
-  CUR_ID=ocr
-  need "${SERVER[0]}"
-  has_ocr || echo "↓ Primera vez: descargando Xiaomi-OCR-0 (~0,9 GB)…"
-  CTX="${IA_CTX:-16384}"
-  stop_text; check_memory
-  banner "Xiaomi-OCR-0 · documentos a Markdown"
-  exec "${SERVER[@]}" -hf "$OCR_REPO" -c "$CTX" -np 1 --port "$PORT" -fa on --jinja --alias local \
-    --chat-template-kwargs '{"enable_thinking":false}'
-}
-
-# ---------- voice (text to speech) ----------
-
-voice_up() { curl -sf "http://127.0.0.1:$VOICE_PORT/health" >/dev/null 2>&1; }
-
-run_voice() {
-  # Chatterbox Multilingual V3 (MIT): Q8_0 (0,6 GB) + codec/voice encoder (0,6 GB), ~2,4 GB in use.
-  # tts-test (19 nov 2026): ~real time (RTF 1,1) cloning the reference voice; the best-sounding one.
-  # It has its own port so it can run next to a text model. Note: llama serve does not do the
-  # classifier-free guidance of the multilingual model yet (llama tts does); it already sounds good.
-  CUR_ID=voice
-  need "${SERVER[0]}"
-  has_voice || echo "↓ Primera vez: descargando Chatterbox (~1,2 GB)…"
-  if [[ ! -f "$VOICE_REF" ]]; then
-    echo "⚠️  No encuentro la voz de referencia $VOICE_REF: «ia say» usará la voz propia del modelo."
-  fi
-  stop_voice; check_memory
-  echo
-  echo "=== Chatterbox · voz (texto a voz) ==="
-  echo "   API:   http://localhost:$VOICE_PORT/tts y /v1/audio/speech"
-  echo "   Voz:   $VOICE_REF"
-  echo "   Úsala con: ia say \"texto\" · Ctrl+C para parar"
-  echo
-  exec "${SERVER[@]}" -hf "$VOICE_REPO" --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
-}
-
-ensure_voice() {  # starts the voice server in the background if it is not running
-  voice_up && return 0
-  local waited=0
-  if [[ -z "$(server_pids voice)" ]]; then
-    echo "→ Arrancando la voz en segundo plano (log: $VOICE_LOG)…"
-    mkdir -p "$(dirname "$VOICE_LOG")"
-    IA_YES=1 nohup "$0" voice > "$VOICE_LOG" 2>&1 &
-  else
-    echo "→ La voz se está cargando…"
-  fi
-  while (( waited < 900 )); do
-    voice_up && return 0
-    if [[ -z "$(server_pids voice)" ]] && (( waited > 5 )); then
-      echo "✗ La voz no arrancó. Mira $VOICE_LOG"
-      tail -5 "$VOICE_LOG" 2>/dev/null | sed 's/^/   /'
-      exit 1
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  echo "✗ La voz no estaba lista tras ${waited}s. Mira $VOICE_LOG"
-  exit 1
-}
-
-voice_request() {  # $1 = text, $2 = output wav
-  local body code ref=""
-  body="$(mktemp "${TMPDIR:-/tmp}/ia-say-body.XXXXXX")"
-  [[ -f "$VOICE_REF" ]] && ref="$VOICE_REF"
-  perl -CSDA -MJSON::PP -MMIME::Base64 -e '
-    my ($text, $ref) = @ARGV;
-    my %req = (input => $text, lang => "es", n_predict => 1500);
-    if ($ref ne "") {
-      open(my $f, "<:raw", $ref) or die "cannot read $ref\n";
-      local $/; $req{speaker_ref_b64} = encode_base64(<$f>, "");
-    }
-    print JSON::PP->new->ascii->canonical->encode(\%req);
-  ' -- "$1" "$ref" > "$body"
-  code="$(curl -s -X POST "http://127.0.0.1:$VOICE_PORT/tts" -H "Content-Type: application/json" \
-    -d @"$body" -o "$2" -w '%{http_code}')" || code="000"
-  rm -f "$body"
-  if [[ "$code" != "200" ]]; then
-    echo "✗ La voz respondió HTTP $code: $(head -c 300 "$2" 2>/dev/null)"
-    return 1
-  fi
-}
-
-resolve_voice() {  # $1 = name in ~/models/voices or a path to an audio file
-  local v="$1" d="$MODELS/voices" ext
-  if [[ -f "$v" ]]; then echo "$v"; return 0; fi
-  for ext in wav mp3 flac m4a; do
-    if [[ -f "$d/$v.$ext" ]]; then echo "$d/$v.$ext"; return 0; fi
-  done
-  echo "✗ No encuentro la voz «${v}» (ni como archivo ni en ${d}). Mira: ia voice list" >&2
-  return 1
-}
-
-list_voices() {
-  local d="$MODELS/voices" f found=""
-  echo "Voces de referencia en $d (por defecto: $(basename "$VOICE_REF")):"
-  for f in "$d"/*.wav "$d"/*.mp3 "$d"/*.flac "$d"/*.m4a; do
-    [[ -f "$f" ]] || continue
-    found=1
-    echo "  $(basename "${f%.*}")"
-  done
-  [[ -n "$found" ]] || echo "  (ninguna)"
-  echo "Úsalas con: ia say -v <nombre> \"texto\". Para añadir una, copia un .wav de 10-20 s ahí."
-}
-
-say_text() {  # ia say [-v voice] "text"  ·  pbpaste | ia say [-v voice]
-  local text tmp chunk i=0 player=""
+client_say() {  # synthesise on voxel sentence by sentence, play here
+  local voice=() text tmp chunk i=0 player="" play
   if [[ "${1:-}" == "-v" || "${1:-}" == "--voice" ]]; then
     [[ -n "${2:-}" ]] || { echo "Uso: ia say -v <voz> \"texto\""; exit 1; }
-    VOICE_REF="$(resolve_voice "$2")" || exit 1
-    shift 2
+    voice=(-v "$2"); shift 2
   fi
-  if [[ $# -gt 0 ]]; then text="$*"; elif [[ ! -t 0 ]]; then text="$(cat)"; else text=""; fi
+  text="$(read_text "$@")"
+  play="$(command -v afplay || command -v pw-play || command -v paplay || true)"
+  [[ -n "$play" ]] || { echo "✗ No encuentro con qué reproducir audio (afplay, pw-play o paplay)"; exit 1; }
+  ssh_remote "$REMOTE" "$(remote_cmd voice start)" >&2 || exit 1
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ia-say.XXXXXX")"
+  split_text "$text" > "$tmp/chunks.txt"
+  while IFS= read -r chunk; do
+    [[ -n "$chunk" ]] || continue
+    i=$((i + 1))
+    printf '%s' "$chunk" | ssh_remote "$REMOTE" "$(remote_cmd tts ${voice[@]+"${voice[@]}"})" > "$tmp/$i.wav" || break
+    if [[ -n "$player" ]]; then wait "$player" || true; fi
+    "$play" "$tmp/$i.wav" & player=$!
+  done < "$tmp/chunks.txt"
+  if [[ -n "$player" ]]; then wait "$player" || true; fi
+  rm -rf "$tmp"
+}
+
+read_text() {  # the text to read: the arguments or stdin
+  local text=""
+  if [[ $# -gt 0 ]]; then text="$*"; elif [[ ! -t 0 ]]; then text="$(cat)"; fi
   if [[ -z "${text//[[:space:]]/}" ]]; then
-    echo "Uso: ia say [-v voz] \"texto\"   (o: pbpaste | ia say)"
+    echo "Uso: ia say [-v voz] \"texto\"   (o: pbpaste | ia say)" >&2
     exit 1
   fi
-  PLAYER="$(command -v afplay || command -v pw-play || command -v paplay || true)"
-  [[ -n "$PLAYER" ]] || { echo "✗ No encuentro un reproductor de audio (afplay, pw-play o paplay)"; exit 1; }
-  ensure_voice
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/ia-say.XXXXXX")"
-  # Chunks: the first sentence alone (so it starts sounding soon), then up to ~220 characters each.
-  printf '%s' "$text" | perl -CSD -0777 -ne '
+  printf '%s' "$text"
+}
+
+split_text() {  # the first sentence alone (so it starts sounding soon), then up to ~220 characters
+  printf '%s' "$1" | perl -CSD -0777 -ne '
     s/\s+/ /g; s/^ | $//g;
     my ($buf, $first) = ("", 1);
     for my $s (split /(?<=[.!?:;])\s+/) {
@@ -895,70 +116,426 @@ say_text() {  # ia say [-v voice] "text"  ·  pbpaste | ia say [-v voice]
       else { $buf = length($buf) ? "$buf $s" : $s }
     }
     print "$buf\n" if length $buf;
-  ' > "$tmp/chunks.txt"
-  # While one chunk plays, the next one is being generated.
+  '
+}
+
+if [[ ! -x "$SERVER" ]]; then
+  [[ -n "$REMOTE" ]] || { echo "✗ No encuentro $SERVER y IA_REMOTE está vacío"; exit 1; }
+  if [[ "${1:-}" == "say" ]]; then shift; client_say ${@+"$@"}; exit 0; fi
+  if [[ -t 0 && -t 1 ]]; then exec_opts=(-t); else exec_opts=(); fi
+  ssh_remote ${exec_opts[@]+"${exec_opts[@]}"} "$REMOTE" "$(remote_cmd ${@+"$@"})"
+  exit $?
+fi
+
+# ---------- voxel: models ----------
+
+# model_info ID → M_* for that model. Licenses: all Apache 2.0 or MIT.
+model_info() {
+  M_ID="$1"; M_FILE=""; M_CTX=32768; M_THINK=4096; M_SPEC=none; M_VISION=""; M_NOTE=""
+  M_SAMPLING=(); M_ARGS=()
+  case "$1" in
+    groot19)  # GrootTeam, qwen35moe 19B/3B active + MTP head. ia-bench v2 (14 dec 2026): suite 100
+      M_LABEL="Groot 19B-A3B Q4_K_M"; M_DESC="Groot 19B · MoE 3B activos, MTP, 32K"
+      M_REPO="GrootTeam/Groot-19B-A3B-261023-GGUF:Q4_K_M"; M_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
+      M_SIZE="11,7 GB"; M_TAGS="code agent chat"; M_NOTE="principal"; M_SPEC=mtp
+      M_SAMPLING=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
+      # Shared layers and some experts on the GPU, the rest of the experts in RAM; -ub 2048 doubles
+      # prompt speed (the experts cross PCIe once per batch).
+      M_ARGS=(-ngl 99 --n-cpu-moe "${IA_CPU_MOE:-28}" -b 2048 -ub 2048) ;;
+    minicpm5)  # OpenBMB MoE 15B/2.5B active. Main model on the Mac 10-14 dec 2026; suite 91
+      M_LABEL="MiniCPM5 15B-A2.5B Q4_K_S"; M_DESC="MiniCPM5 15B · MoE 2,5B activos, 64K, buen español"
+      M_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"; M_FILE="MiniCPM5-15B-A2.5B-Q4_K_S.gguf"
+      M_SIZE="9,1 GB"; M_TAGS="code agent chat"; M_CTX=65536
+      M_SAMPLING=(--temp 1.0 --top-p 0.95 --min-p 0) ;;
+    ornith9)  # Ornith-1.5-9B, dense qwen35 with MTP and vision, whole on the GPU; suite 96
+      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 32K"
+      M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
+      M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
+      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0); M_ARGS=(-ngl 99) ;;
+    ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
+      M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
+      M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
+      M_SIZE="0,9 GB"; M_TAGS="ocr docs"; M_CTX=16384; M_THINK=""; M_VISION=1
+      M_ARGS=(--chat-template-kwargs '{"enable_thinking":false}') ;;
+    voice)  # Chatterbox Multilingual V3, voice cloning; won the tts-test on 19 nov 2026
+      M_LABEL="Chatterbox Q8_0"; M_DESC="Chatterbox · voz clonada, puerto $VOICE_PORT"
+      M_REPO="ggml-org/chatterbox-GGUF:Q8_0"; M_FILE="chatterbox-GGUF"
+      M_SIZE="1,2 GB"; M_TAGS="voice" ;;
+    *) return 1 ;;
+  esac
+}
+
+repo_dir() {  # Hugging Face cache folder of a repo: owner/name:quant → models--owner--name
+  local r="${1%%:*}"; r="${r%%@*}"
+  echo "$HF_CACHE/models--${r%%/*}--${r#*/}"
+}
+
+installed() {  # $1 = model id
+  model_info "$1"
+  local d; d="$(repo_dir "$M_REPO")"
+  [[ -d "$d" ]] && find "$d" -iname "*$M_FILE*" ! -iname "*.incomplete" ! -iname "*.part" \
+    ! -iname "*.downloadInProgress" 2>/dev/null | grep -q .
+}
+
+tags_line() { local t out=""; for t in $1; do out="$out #$t"; done; echo "${out# }"; }
+
+tag_desc() {
+  case "$1" in
+    code) echo "programar con agentes (OpenCode)" ;; agent) echo "agentes y herramientas" ;;
+    chat) echo "conversar y redactar" ;;              vision) echo "entender imágenes" ;;
+    docs) echo "leer documentos y extraer datos" ;;   ocr) echo "documentos a texto, muy rápido" ;;
+    voice) echo "leer textos en voz alta" ;;
+  esac
+}
+
+norm_tag() {  # also the Spanish names
+  case "$(echo "$1" | tr '[:upper:]' '[:lower:]' | sed 's/^#//')" in
+    code|codigo|código|programar) echo code ;;
+    agent|agente|agentes|tools|herramientas) echo agent ;;
+    chat|redactar|escribir) echo chat ;;
+    vision|visión|imagen|imágenes|imagenes) echo vision ;;
+    docs|doc|documentos) echo docs ;;
+    ocr|transcribir) echo ocr ;;
+    voice|voz|tts|say|leer) echo voice ;;
+  esac
+}
+
+# ---------- voxel: state ----------
+
+current() {  # model and mode saved by the last «ia <model>» (groot19 by default)
+  CUR_MODEL=groot19; CUR_SPEC=""
+  if [[ -f "$ENV_FILE" ]]; then
+    CUR_MODEL="$(sed -n 's/^IA_MODEL=//p' "$ENV_FILE")"; CUR_MODEL="${CUR_MODEL:-groot19}"
+    CUR_SPEC="$(sed -n 's/^IA_SPEC=//p' "$ENV_FILE")"
+  fi
+}
+
+save_state() {  # $1 = model, $2 = mode; plus the IA_* settings given on this call
+  local v
+  mkdir -p "$CONF"
+  {
+    echo "IA_MODEL=$1"
+    echo "IA_SPEC=$2"
+    for v in $SETTINGS; do
+      if [[ -n "${!v:-}" ]]; then echo "$v=${!v}"; fi
+    done
+  } > "$ENV_FILE"
+}
+
+up() {  # $1 = port: answers /health and lists its models (no key needed for /health)
+  curl -sf "http://127.0.0.1:$1/health" >/dev/null 2>&1
+}
+
+unit_state() { systemctl --user is-active "$1" 2>/dev/null || true; }
+
+server_pids() {  # llama-server processes on port $1 (service or foreground)
+  pgrep -f "llama-server.*--port $1( |$)" 2>/dev/null || true
+}
+
+gpu() {
+  nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null \
+    | awk -F', ' '{print $1 " de " $2 " · uso " $3}' || echo "?"
+}
+
+cache_mb() { { du -sm "$HF_CACHE" 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}'; }
+
+# ---------- voxel: serve (foreground) ----------
+
+spec_mode() {  # $1 = requested mode (empty: the model's default) → none|mtp
+  case "${1:-}" in
+    "") echo "$M_SPEC" ;;
+    base|none) echo none ;;
+    mtp) [[ "$M_SPEC" == mtp ]] || { echo "✗ $M_ID no trae cabeza MTP" >&2; exit 1; }; echo mtp ;;
+    *) echo "✗ Modo «$1» desconocido (base o mtp)" >&2; exit 1 ;;
+  esac
+}
+
+serve() {  # serve [model [mode]]: exec llama-server in the foreground
+  local id="${1:-${IA_MODEL:-groot19}}" mode host="${IA_HOST:-127.0.0.1}" kv="${IA_KV:-q8_0}" args=()
+  model_info "$id" || { echo "✗ No conozco el modelo «$id». Opciones: $MODEL_IDS voice"; exit 1; }
+  mode="$(spec_mode "${2:-${IA_SPEC:-}}")"
+  [[ "$id" == voice ]] && { serve_voice; return; }
+
+  case "$host" in
+    127.0.0.1|localhost|::1) ;;
+    *)  # beyond this machine (the VPN) always with a key, read from a file so it never shows in ps
+      [[ -s "$KEY_FILE" ]] || { echo "✗ Servir en $host pide una clave en $KEY_FILE"; echo "   Créala con: openssl rand -hex 32 | install -D -m 600 /dev/stdin $KEY_FILE"; exit 1; }
+      args+=(--api-key-file "$KEY_FILE") ;;
+  esac
+  if [[ "$mode" == mtp ]]; then
+    args+=(--spec-type draft-mtp --spec-draft-n-max "${IA_SPEC_N:-2}")
+  fi
+  [[ -n "$M_VISION" ]] || args+=(--no-mmproj)
+  local think="${IA_THINK:-$M_THINK}"
+  if [[ -n "$think" ]]; then
+    args+=(--reasoning-budget "$think")
+    if [[ "$think" != -1 && "$think" != 0 ]]; then
+      args+=(--reasoning-budget-message "I have thought enough; writing the answer now.")
+    fi
+  fi
+  local ctx="${IA_CTX:-$M_CTX}" src=(-hf "$M_REPO")
+  if [[ "$M_REPO" == *@*.gguf ]]; then src=(-hfr "${M_REPO%%@*}" -hff "${M_REPO#*@}"); fi
+
+  echo "=== $M_LABEL · $(tags_line "$M_TAGS") ==="
+  echo "   contexto $ctx · pensar ≤ ${think:-no} · caché KV $kv · ${mode/none/sin MTP} · escucha en $host:$PORT"
+  installed "$id" || { echo "   ↓ Primera vez: descargando ~$M_SIZE…"; watch_download "$id" & }
+  # shellcheck disable=SC2086
+  exec "$SERVER" "${src[@]}" ${args[@]+"${args[@]}"} ${M_SAMPLING[@]+"${M_SAMPLING[@]}"} \
+    ${M_ARGS[@]+"${M_ARGS[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local \
+    -fa on --cache-type-k "$kv" --cache-type-v "$kv"
+}
+
+serve_voice() {  # Chatterbox on its own port, local only (ia say reaches it through ssh)
+  installed voice || { echo "   ↓ Primera vez: descargando ~$M_SIZE…"; watch_download voice & }
+  exec "$SERVER" -hf "$M_REPO" --host 127.0.0.1 --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
+}
+
+watch_download() {  # background: download progress until the model is in the cache or the server ends
+  local id="$1" pid="$$" start prev now
+  start="$(cache_mb)"; prev="$start"
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 15
+    if installed "$id"; then echo "   ✓ Descarga completa"; return 0; fi
+    now="$(cache_mb)"
+    awk -v a="$start" -v b="$now" -v p="$prev" \
+      'BEGIN {printf "   ↓ Descargando: %.1f GB (%.0f MB/s)\n", (b - a) / 1024, (b - p) / 15}'
+    prev="$now"
+  done
+}
+
+# ---------- voxel: services ----------
+
+wait_up() {  # $1 = unit, $2 = port, $3 = what: waits until it answers, showing its log
+  local unit="$1" port="$2" since waited=0 line last=""
+  since="$(date '+%Y-%m-%d %H:%M:%S')"
+  echo "→ Arrancando $3 (Ctrl+C deja de esperar; sigue cargando)…"
+  while ! up "$port"; do
+    if [[ "$(unit_state "$unit")" == failed ]] || { (( waited > 10 )) && [[ "$(unit_state "$unit")" == inactive ]]; }; then
+      echo "✗ No arrancó. Últimas líneas del log (ia logs para más):"
+      journalctl --user -u "$unit" --since "$since" -n 15 -o cat --no-pager 2>/dev/null | sed 's/^/   /'
+      exit 1
+    fi
+    sleep 2; waited=$((waited + 2))
+    if (( waited % 10 == 0 )); then
+      line="$(journalctl --user -u "$unit" --since "$since" -n 1 -o cat --no-pager 2>/dev/null | cut -c1-110)"
+      if [[ -n "$line" && "$line" != "$last" ]]; then echo "   … ${waited}s  $line"; last="$line"; fi
+    fi
+  done
+  echo "✓ $3 listo en ${waited}s"
+}
+
+start_model() {  # ia <model> [mode]
+  local id="$1" mode
+  model_info "$id"
+  mode="$(spec_mode "${2:-}")"
+  save_state "$id" "$mode"
+  stray_servers
+  systemctl --user restart ia-server
+  wait_up ia-server "$PORT" "$M_LABEL"
+  echo "   OpenCode: voxel/local · API http://10.48.237.6:$PORT/v1 (con clave) · ia logs · ia stop"
+  echo "   GPU: $(gpu)"
+}
+
+restart_saved() {  # ia start
+  current
+  systemctl --user restart ia-server
+  model_info "$CUR_MODEL"
+  wait_up ia-server "$PORT" "$M_LABEL"
+}
+
+stray_servers() {  # foreground servers on the text port (ia serve, ia-bench) would block the service
+  local pids; pids="$(server_pids "$PORT")"
+  [[ -z "$pids" || "$(unit_state ia-server)" == active ]] && return 0
+  echo "→ Parando un servidor en primer plano que ocupaba el puerto $PORT…"
+  # shellcheck disable=SC2086
+  kill $pids 2>/dev/null || true
+  sleep 2
+}
+
+stop_all() {
+  systemctl --user stop ia-server ia-voice 2>/dev/null || true
+  local pids; pids="$(server_pids "$PORT") $(server_pids "$VOICE_PORT")"
+  # shellcheck disable=SC2086
+  [[ -z "${pids// /}" ]] || kill $pids 2>/dev/null || true
+  echo "Parado."
+}
+
+status() {
+  local state; current; model_info "$CUR_MODEL"
+  state="$(unit_state ia-server)"
+  if up "$PORT"; then state="en marcha"; elif [[ "$state" == active ]]; then state="cargando"; else state="parado"; fi
+  echo "voxel · llama.cpp $("$SERVER" --version 2>&1 | sed -n 's/^version: //p' | head -1)"
+  echo "   Modelo: $CUR_MODEL ($M_LABEL) · $state$( [[ "$CUR_SPEC" == mtp ]] && echo " · MTP" )"
+  if [[ -f "$ENV_FILE" ]] && grep -qv '^IA_MODEL=\|^IA_SPEC=' "$ENV_FILE"; then
+    echo "   Ajustes: $(grep -v '^IA_MODEL=\|^IA_SPEC=' "$ENV_FILE" | tr '\n' ' ')"
+  fi
+  echo "   Voz: $(up "$VOICE_PORT" && echo en marcha || echo parada)"
+  echo "   GPU: $(gpu) · Swap: $(free -h | awk '/^Swap/ {print $3 " de " $2}')"
+  echo
+  sed -n '/^# Uso:/,/^# Variables/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+# ---------- voxel: list, tags, rm, clean ----------
+
+list_models() {
+  local id mark known=""
+  echo "Modelos (en $HF_CACHE):"
+  for id in $MODEL_IDS voice; do
+    model_info "$id"; known="$known $(repo_dir "$M_REPO")"
+    if installed "$id"; then mark="✓ $(du -sh "$(repo_dir "$M_REPO")" 2>/dev/null | cut -f1)"; else mark="↓ ~$M_SIZE"; fi
+    printf "  %-8s %-10s %s%s\n" "$id" "$mark" "$(tags_line "$M_TAGS")" "${M_NOTE:+ ($M_NOTE)}"
+  done
+  local others; others="$(orphans "$known")"
+  if [[ -n "$others" ]]; then
+    echo; echo "Otros en la caché (ia clean para borrarlos):"
+    # shellcheck disable=SC2086
+    du -sh $others 2>/dev/null | sed "s|$HF_CACHE/||; s/^/  /"
+  fi
+  echo; echo "Libre en disco: $(df -h "$HOME" | awk 'NR == 2 {print $4}')"
+}
+
+orphans() {  # cache folders that belong to none of the models above ($1 = known folders)
+  local d
+  for d in "$HF_CACHE"/models--*; do
+    [[ -d "$d" ]] || continue
+    case " $1 " in *" $d "*) ;; *) echo "$d" ;; esac
+  done
+}
+
+show_tags() {
+  local t id found
+  for t in ${1:-$ALL_TAGS}; do
+    echo "#$t — $(tag_desc "$t")"; found=""
+    for id in $MODEL_IDS voice; do
+      model_info "$id"
+      case " $M_TAGS " in *" $t "*) ;; *) continue ;; esac
+      found=1; printf "   ia %-8s %s%s\n" "$id" "$M_DESC" "${M_NOTE:+ ($M_NOTE)}"
+    done
+    [[ -n "$found" ]] || echo "   (ninguno)"
+    [[ -n "${1:-}" ]] || echo
+  done
+}
+
+confirm_rm() {  # $1 = what, rest = paths
+  local what="$1"; shift
+  echo "Se borrará $what:"
+  du -sh "$@" 2>/dev/null | sed "s|$HF_CACHE/||; s/^/  /"
+  read -r -p "¿Borrar definitivamente? [s/N] " r
+  if [[ "$r" =~ ^[sS]$ ]]; then rm -rf "$@"; echo "✓ Borrado."; else echo "Cancelado."; fi
+}
+
+remove_model() {
+  local id="${1:-}" d
+  model_info "$id" 2>/dev/null || { echo "Uso: ia rm <$MODEL_IDS voice>   (lo demás: ia clean)"; exit 1; }
+  d="$(repo_dir "$M_REPO")"
+  [[ -d "$d" ]] || { echo "$id no está descargado."; return 0; }
+  current
+  if [[ "$CUR_MODEL" == "$id" ]] && up "$PORT"; then echo "→ $id está en marcha; lo paro."; stop_all; fi
+  [[ "$id" != voice ]] || systemctl --user stop ia-voice 2>/dev/null || true
+  confirm_rm "$M_LABEL (todas sus cuantizaciones)" "$d"
+}
+
+clean_cache() {
+  local id known="" others
+  for id in $MODEL_IDS voice; do model_info "$id"; known="$known $(repo_dir "$M_REPO")"; done
+  others="$(orphans "$known")"
+  [[ -n "$others" ]] || { echo "La caché solo tiene modelos de la lista."; return 0; }
+  # shellcheck disable=SC2086
+  confirm_rm "lo que no es de ningún modelo de ia" $others
+}
+
+update_llama() {
+  [[ -d "$LLAMA_SRC/.git" ]] || { echo "✗ No encuentro $LLAMA_SRC"; exit 1; }
+  git -C "$LLAMA_SRC" pull --ff-only
+  cmake --build "$LLAMA_SRC/build" --config Release -j "$(nproc)"
+  "$SERVER" --version 2>&1 | grep -i version || true
+  if [[ "$(unit_state ia-server)" == active ]]; then restart_saved; fi
+}
+
+# ---------- voxel: voice ----------
+
+voice_start() {
+  up "$VOICE_PORT" && return 0
+  [[ -f "$VOICE_REF" ]] || echo "⚠️  No encuentro la voz de referencia $VOICE_REF: se usará la del modelo." >&2
+  systemctl --user start ia-voice
+  wait_up ia-voice "$VOICE_PORT" "la voz" >&2
+}
+
+list_voices() {
+  local f found=""
+  echo "Voces de referencia en $VOICES (por defecto: $(basename "$VOICE_REF")):"
+  for f in "$VOICES"/*.wav "$VOICES"/*.mp3 "$VOICES"/*.flac "$VOICES"/*.m4a; do
+    [[ -f "$f" ]] || continue
+    found=1; echo "  $(basename "${f%.*}")"
+  done
+  [[ -n "$found" ]] || echo "  (ninguna)"
+  echo "Úsalas con: ia say -v <nombre> \"texto\". Para añadir una, copia un audio de 10-20 s ahí."
+}
+
+resolve_voice() {  # a name in ~/models/voices or a path
+  local ext
+  if [[ -f "$1" ]]; then echo "$1"; return 0; fi
+  for ext in wav mp3 flac m4a; do
+    if [[ -f "$VOICES/$1.$ext" ]]; then echo "$VOICES/$1.$ext"; return 0; fi
+  done
+  echo "✗ No encuentro la voz «$1». Mira: ia voice list" >&2
+  return 1
+}
+
+tts() {  # ia tts [-v voice] < text > wav (one request; used by ia say here and from the Mac)
+  local body out code ref=""
+  if [[ "${1:-}" == "-v" ]]; then VOICE_REF="$(resolve_voice "$2")" || exit 1; fi
+  [[ -f "$VOICE_REF" ]] && ref="$VOICE_REF"
+  voice_start
+  body="$(mktemp)"; out="$(mktemp)"
+  perl -CSDA -MJSON::PP -MMIME::Base64 -e '
+    my ($ref) = @ARGV; local $/; my $text = <STDIN>;
+    my %req = (input => $text, lang => "es", n_predict => 1500);
+    if ($ref ne "") { open(my $f, "<:raw", $ref) or die "cannot read $ref\n"; $req{speaker_ref_b64} = encode_base64(<$f>, "") }
+    print JSON::PP->new->ascii->canonical->encode(\%req);
+  ' -- "$ref" > "$body"
+  code="$(curl -s -X POST "http://127.0.0.1:$VOICE_PORT/tts" -H "Content-Type: application/json" \
+    -d @"$body" -o "$out" -w '%{http_code}')" || code=000
+  if [[ "$code" == 200 ]]; then cat "$out"; else echo "✗ La voz respondió HTTP $code: $(head -c 300 "$out")" >&2; fi
+  rm -f "$body" "$out"
+  [[ "$code" == 200 ]]
+}
+
+say_here() {  # ia say on voxel: plays on voxel's speakers
+  local voice=() tmp chunk i=0 player="" text
+  if [[ "${1:-}" == "-v" || "${1:-}" == "--voice" ]]; then voice=(-v "$2"); shift 2; fi
+  text="$(read_text "$@")"
+  voice_start
+  tmp="$(mktemp -d)"
+  split_text "$text" > "$tmp/chunks.txt"
   while IFS= read -r chunk; do
     [[ -n "$chunk" ]] || continue
     i=$((i + 1))
-    if ! voice_request "$chunk" "$tmp/$i.wav"; then break; fi
+    printf '%s' "$chunk" | tts ${voice[@]+"${voice[@]}"} > "$tmp/$i.wav" || break
     if [[ -n "$player" ]]; then wait "$player" || true; fi
-    "$PLAYER" "$tmp/$i.wav" &
-    player=$!
+    pw-play "$tmp/$i.wav" & player=$!
   done < "$tmp/chunks.txt"
   if [[ -n "$player" ]]; then wait "$player" || true; fi
   rm -rf "$tmp"
 }
 
-# ---------- menú ----------
+# ---------- commands ----------
 
-menu() {
-  echo "¿Qué hago?"
-  if [[ -n "$IS_LINUX" ]]; then
-    echo "  g) Groot 19B      $(mark has_groot19 '11,7 GB')   $(fmt_tags groot19) (principal en voxel)"
-  fi
-  echo "  1) MiniCPM5 15B    $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
-  echo "  2) Xiaomi-OCR      $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
-  echo "  3) Voz (Chatterbox) $(mark has_voice '1,2 GB')   $(fmt_tags voice) (puerto $VOICE_PORT)"
-  echo "  t) ¿Qué uso para…? (modelos por etiqueta)"
-  echo "  l) Ver instalados y espacio ocupado"
-  echo "  b) Borrar un modelo"
-  echo "  p) Parar el modelo en marcha"
-  echo "  q) Salir"
-  read -r -p "> " opt
-  case "$opt" in
-    g|G) run_groot19 ;;
-    1) run_minicpm5 ;;
-    2) run_ocr ;;
-    3) run_voice ;;
-    t|T) by_tag ;;
-    l|L) list_installed ;;
-    b|B) delete_menu ;;
-    p|P) stop_all; echo "Listo." ;;
-    *) exit 0 ;;
-  esac
-}
-
-case "${1:-}" in
-  minicpm5|minicpm) run_minicpm5 "${2:-}" ;;
-  qwen4|qwen)    echo "Qwen4-35B-A3B se descartó en voxel el 14 dic 2026 (más lento y con más RAM que Groot); usa «ia groot19». Para borrarlo del disco: ia rm qwen4"; exit 1 ;;
-  groot19)       run_groot19 "${2:-}" ;;
-  ornith9)       run_ornith9 "${2:-}" ;;
-  swe9|bonsai27|tiel35) echo "«$1» se descartó en voxel el 14 dic 2026; usa «ia groot19» (o «ia minicpm5»). Para borrarlo del disco: ia rm $1"; exit 1 ;;
-  update)        update_llama ;;
-  nanbeige)      echo "Nanbeige4.3-3B se descartó el 10 dic 2026 (lento y código 48 sobre 100); usa «ia minicpm5»."; exit 1 ;;
-  mellum)        echo "Mellum se retiró el 10 dic 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm mellum"; exit 1 ;;
-  ornith|inkling) echo "«$1» se descartó el 23 nov 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm $1"; exit 1 ;;
-  groot)         echo "Groot se descartó el 30 nov 2026 (8,3 tok/s con BigMoeOnEdge); usa «ia minicpm5». Para borrarlo del disco: ia rm groot"; exit 1 ;;
-  embla)         echo "Embla 1 se quitó el 30 nov 2026 (solo chat, sin herramientas); usa «ia minicpm5». Para borrarlo del disco: ia rm embla"; exit 1 ;;
-  voice|voz)     case "${2:-}" in stop) stop_voice; echo "Listo." ;; list) list_voices ;; *) run_voice ;; esac ;;
-  say)           shift; say_text ${@+"$@"} ;;
-  mimo|qwopus)   echo "«$1» se descartó en ia-bench (9 nov 2026); usa «ia minicpm5». Para borrarlo: ia rm $1"; exit 1 ;;
-  hermes|agent|9b) echo "Bonsai (ia $1) se quitó el 23 nov 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm bonsai"; exit 1 ;;
-  ocr|ocrx)      run_ocr ;;
-  tags|tag|for)  by_tag "${2:-}" ;;
-  list)          list_installed ;;
-  rm)            delete_model "${2:-}" ;;
-  stop)          stop_all; echo "Listo." ;;
-  "")            menu ;;
-  *)             echo "Uso: ia [minicpm5|groot19|ornith9 [base]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+case "$cmd" in
+  "")                 status ;;
+  groot19|minicpm5|ornith9|ocr) start_model "$cmd" "${1:-}" ;;
+  start)              restart_saved ;;
+  stop)               stop_all ;;
+  logs|log)           journalctl --user -u ia-server -f -o cat ;;
+  list|ls)            list_models ;;
+  tags|tag)           t=""; if [[ -n "${1:-}" ]]; then t="$(norm_tag "$1")"; [[ -n "$t" ]] || { echo "Etiquetas: $ALL_TAGS"; exit 1; }; fi; show_tags "$t" ;;
+  rm)                 remove_model "${1:-}" ;;
+  clean)              clean_cache ;;
+  update)             update_llama ;;
+  serve)              serve "${1:-}" "${2:-}" ;;
+  voice|voz)          case "${1:-start}" in start) voice_start; echo "Voz en marcha (puerto $VOICE_PORT)." ;; stop) systemctl --user stop ia-voice; echo "Voz parada." ;; list) list_voices ;; *) echo "Uso: ia voice [stop|list]"; exit 1 ;; esac ;;
+  tts)                tts "$@" ;;
+  say)                say_here "$@" ;;
+  *)                  echo "No conozco «$cmd». Modelos: $MODEL_IDS · ia sin nada para la ayuda."; exit 1 ;;
 esac

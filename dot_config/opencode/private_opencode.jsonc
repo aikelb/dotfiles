@@ -2,8 +2,8 @@
   "$schema": "https://opencode.ai/config.json",
   // Models and providers. Credentials are managed by `opencode connect`.
   "model": "openai/gpt-6-luna",
-  // Local title generation with whatever `ia` is serving on :8080 (e.g. `ia minicpm5`).
-  "small_model": "local/local",
+  // Titles with whatever `ia` is serving on voxel.
+  "small_model": "voxel/local",
   // Block legacy/direct providers; use the configured alternatives below.
   "policies": [
     {
@@ -179,38 +179,20 @@
         }
       }
     },
-    "local": {
-      "name": "Local (ia)",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {
-        "baseURL": "http://127.0.0.1:8080/v1"
-      },
-      "models": {
-        // One entry for any model: `ia` always serves the loaded model as "local" (--alias local),
-        // so this talks to whatever is running (mellum, ocr…).
-        "local": {
-          "name": "Local (el modelo que esté en marcha con ia)",
-          "limit": {
-            "context": 65536,
-            "output": 16384
-          }
-        }
-      }
-    },
-    // voxel (RTX 4060) over the VPN: ia-server serves Groot 19B as "local", with an API key.
-    // The key comes from gopass through chezmoi (~/.config/ia/voxel-api-key); needs WireGuard up.
+    // `ia` on voxel over the VPN: always "local", whatever model is loaded. API key in
+    // ~/.config/ia/api-key (generated on voxel, from gopass elsewhere).
     "voxel": {
-      "name": "voxel (Groot 19B por la VPN)",
+      "name": "voxel",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://10.48.237.6:8080/v1"
       },
       "headers": {
-        "Authorization": "Bearer {file:~/.config/ia/voxel-api-key}"
+        "Authorization": "Bearer {file:~/.config/ia/api-key}"
       },
       "models": {
         "local": {
-          "name": "Groot 19B en voxel (lo que sirva ia-server)",
+          "name": "local",
           "limit": {
             "context": 32768,
             "output": 8192

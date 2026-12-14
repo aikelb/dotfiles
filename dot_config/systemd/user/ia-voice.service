@@ -1,0 +1,11 @@
+# ia-voice — Chatterbox (text to speech) for `ia say`, on 127.0.0.1:8090 only: the Mac reaches it
+# through ssh. Started on demand by `ia voice` / `ia say`, stopped with `ia voice stop`. Linux only.
+
+[Unit]
+Description=ia: voice (Chatterbox) on port 8090
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/ia serve voice
+Restart=on-failure
+RestartSec=15

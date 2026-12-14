@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-# ia-bench — compara los modelos del lanzador `ia` en este equipo (el Mac o voxel).
+# ia-bench — compara los modelos del lanzador `ia`. Se ejecuta en voxel, donde están los modelos
+# (desde el Mac: ssh voxel ia-bench …); al acabar vuelve a arrancar el modelo de ia-server.
 #
-# Lanza cada modelo con `ia <modelo>`, le pasa las mismas pruebas y guarda
+# Lanza cada modelo con `ia serve <modelo>`, le pasa las mismas pruebas y guarda
 # respuestas, velocidad y puntuaciones en <salida>/<fecha>/. La salida es $IA_BENCH_OUT si
 # existe; si no, ~/git/ops/inventory/modelos/bench (carpeta sin versionar de ops) cuando hay
 # un clon de ops, y si tampoco, ~/models/bench/resultados. Las páginas de prueba siguen en
 # ~/models/bench/test.
 #
 # Uso:
-#   ia-bench                          → los modelos principales (descarga los que falten)
+#   ia-bench                          → los modelos principales: groot19 y ocr
 #   ia-bench minicpm5 --code-runs 3   → solo esos (variantes incluidas)
-#   ia-bench <candidato> minicpm5 --code-runs 3 → un candidato frente a MiniCPM5, el principal
-#                                       desde el 10 dic 2026
+#   ia-bench <candidato> groot19 --tests suite,agente,razonar,herramientas → un candidato frente a
+#                                       Groot, el principal desde el 14 dic 2026
 #   ia-bench --installed-only         → salta los que no estén descargados
 #   ia-bench --code-runs 3            → repite la prueba de código N veces
 #   ia-bench --max-tokens 4096        → límite de tokens por respuesta (por defecto 8192:
 #                                       los modelos piensan hasta 4096 y luego responden)
 #   ia-bench --fast                   → menos tokens (1500), para una pasada rápida
-#   ia-bench minicpm5 --tests suite,agente → solo esas pruebas (claves de abajo, separadas por comas)
-#   ia-bench minicpm5 --classic       → solo las pruebas de antes del 14 dic (sin suite ni agente)
+#   ia-bench groot19 --tests suite,agente → solo esas pruebas (claves de abajo, separadas por comas)
+#   ia-bench groot19 --classic        → solo las pruebas de antes del 14 dic (sin suite ni agente)
 #   ia-bench --check-suite            → comprueba los datos de suite y agente (sin modelo)
 #   ia-bench --rescore <carpeta>…     → vuelve a pasar los tests de la suite al código guardado
 #                                       (tras corregir el bench o las tareas; no llama al modelo)
@@ -77,22 +78,21 @@ def results_root():
 PORT = int(os.environ.get("IA_PORT", "8080"))
 BASE = "http://127.0.0.1:%d" % PORT
 IA = os.environ.get("IA_BIN") or shutil.which("ia") or os.path.join(HOME, ".local", "bin", "ia")
+LLAMA_SERVER = os.environ.get("IA_SERVER") or os.path.join(HOME, "llama.cpp", "build", "bin", "llama-server")
 
 # Each entry: name in the results, description, `ia` arguments, tests,
-# extra environment, base model for «×base» (or None), id in `ia list`, default run,
-# and "linux": True for the models that only run on voxel (skipped on the Mac).
+# extra environment, base model for «×base» (or None), id in `ia list` and default run.
 MODELOS = [
-    # Main model since 10 dec 2026 (OpenBMB, Apache 2.0), replacing Mellum2.1;
-    # IQ4_XS and DSpark discarded 5 dec 2026
+    # Main model on the Mac 10-14 dec 2026 (OpenBMB, Apache 2.0); now an alternative on voxel
     {"nombre": "minicpm5", "descripcion": "MiniCPM5 15B-A2.5B Q4_K_S (pensar ≤ 4096)",
-     "ia": ["minicpm5"], "pruebas": ["texto"], "lista": "minicpm5", "defecto": True},
+     "ia": ["minicpm5"], "pruebas": ["texto"], "lista": "minicpm5"},
     # Nanbeige4.3-3B and its DFlash2 draft: discarded 10 dec 2026 (14 tok/s, code 48/100)
-    # Voxel (RTX 4060 + 31 GB RAM, Linux only). Groot is the main model there since 14 dec 2026;
-    # Qwen4-35B-A3B, SWE-at-Scale 9B, Bonsai 2.5 27B and Tiel-Coder 35B discarded the same day
+    # Main model since 14 dec 2026; Qwen4-35B-A3B, SWE-at-Scale 9B, Bonsai 2.5 27B and
+    # Tiel-Coder 35B discarded the same day
     {"nombre": "groot19", "descripcion": "Groot 19B-A3B Q4_K_M con MTP (pensar ≤ 4096)",
-     "ia": ["groot19"], "pruebas": ["texto"], "lista": "groot19", "linux": True, "defecto": True},
+     "ia": ["groot19"], "pruebas": ["texto"], "lista": "groot19", "defecto": True},
     {"nombre": "ornith9", "descripcion": "Ornith-1.5 9B Q4_K_M con MTP y visión (pensar ≤ 4096)",
-     "ia": ["ornith9"], "pruebas": ["doc", "texto"], "lista": "ornith9", "linux": True},
+     "ia": ["ornith9"], "pruebas": ["doc", "texto"], "lista": "ornith9"},
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
 ]
@@ -226,12 +226,8 @@ def rss_servidor_mb():
 
 
 def version_llama():
-    exe = shutil.which("llama") or os.path.join(HOME, ".local", "bin", "llama")
-    src = os.path.join(HOME, "llama.cpp", "build", "bin", "llama-server")
-    if not os.path.exists(exe) and os.path.exists(src):
-        exe = src
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+        out = subprocess.run([LLAMA_SERVER, "--version"], capture_output=True, text=True, timeout=20)
         txt = (out.stdout + out.stderr).strip().splitlines()
         return " ".join(l for l in txt if "version" in l.lower())[:200] or "?"
     except Exception:
@@ -1040,14 +1036,9 @@ def main():
         sys.exit("✗ No conozco: %s. Opciones: %s" % (", ".join(desconocidos), " ".join(nombres)))
     elegidos = [m for m in MODELOS if (m["nombre"] in args) if args] or \
                [m for m in MODELOS if not args and m.get("defecto")]
-    # Models marked "linux" only run on voxel (RTX 4060 + 31 GB RAM): never download them on the Mac
-    if not sys.platform.startswith("linux"):
-        fuera = [m["nombre"] for m in elegidos if m.get("linux")]
-        if fuera and args:
-            log("⚠️  Solo para voxel, me los salto en este equipo: %s" % ", ".join(fuera))
-        elegidos = [m for m in elegidos if not m.get("linux")]
-        if not elegidos:
-            sys.exit("✗ Nada que probar en este equipo.")
+    # The models only live on voxel (llama.cpp built with CUDA in ~/llama.cpp)
+    if not os.path.exists(LLAMA_SERVER):
+        sys.exit("✗ ia-bench se ejecuta en voxel: ssh voxel ia-bench %s" % " ".join(sys.argv[1:]))
 
     salida = os.path.join(results_root(), datetime.datetime.now().strftime("%Y-%m-%d_%H%M"))
     os.makedirs(salida, exist_ok=True)
@@ -1091,7 +1082,7 @@ def main():
             log_path = os.path.join(salida, nombre + "-servidor.log")
             lf = open(log_path, "w")
             env = dict(os.environ, IA_YES="1", IA_PORT=str(PORT), **env_extra)
-            proc = subprocess.Popen([IA] + m["ia"], stdout=lf, stderr=subprocess.STDOUT, env=env,
+            proc = subprocess.Popen([IA, "serve"] + m["ia"], stdout=lf, stderr=subprocess.STDOUT, env=env,
                                     start_new_session=True)
             listo = esperar_servidor(proc, nombre, log_path)
             if listo is None:
@@ -1153,6 +1144,9 @@ def main():
         parar()
     guardar()
     log("Hecho. Resumen: %s" % os.path.join(salida, "resumen.md"))
+    log("→ Vuelvo a arrancar el modelo de ia-server (ia start)…")
+    r = ia("start")
+    log((r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout + r.stderr).strip() else "")
 
 
 def vel_cod_correo(p):

@@ -1,0 +1,7 @@
+{{- /* API key of voxel's ia-server, for OpenCode's "voxel" provider. The same path on every machine:
+     voxel generates its own (see ia-server.service) and the rest get it from gopass
+     (ops/voxel/ia-api-key). create_: written only when missing. Ignored on voxel (.chezmoiignore);
+     skipped without a gopass store (as in pin). */ -}}
+{{- if and (lookPath "gopass") (stat (joinPath .chezmoi.homeDir ".config/gopass/config")) -}}
+{{ gopass "ops/voxel/ia-api-key" | trim }}
+{{- end -}}
