@@ -461,6 +461,26 @@ banner() {
   echo
 }
 
+cache_mb() {  # MB used by the Hugging Face caches (where -hf downloads go)
+  { du -sm "${HF_CACHES[@]}" 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}'   # a missing cache must not trip set -e
+}
+
+watch_download() {  # background: prints download progress until the model is cached or the server exits
+  local pid="$1" start now prev
+  start="$(cache_mb)"; prev="$start"
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 15
+    if installed_id "$CUR_ID"; then
+      echo "   ✓ Descarga de $CUR_ID completa ($(awk -v a="$start" -v b="$(cache_mb)" 'BEGIN {printf "%.1f", (b - a) / 1024}') GB)"
+      return 0
+    fi
+    now="$(cache_mb)"
+    awk -v id="$CUR_ID" -v a="$start" -v b="$now" -v p="$prev" \
+      'BEGIN {printf "   ↓ Descargando %s: %.1f GB (%.0f MB/s)\n", id, (b - a) / 1024, (b - p) / 15}'
+    prev="$now"
+  done
+}
+
 need() {
   [[ -e "$1" ]] || { echo "✗ No encuentro $1"; exit 1; }
 }
@@ -666,6 +686,9 @@ serve() {
     fi
   fi
   stop_text; check_memory
+  # -hf downloads without showing progress when the output is not a terminal (ia-bench logs):
+  # report it from the cache size. $$ stays the server's PID after exec.
+  if [[ -n "$CUR_ID" ]] && ! installed_id "$CUR_ID"; then watch_download "$$" & fi
   if [[ -n "$SPEC_LABEL" ]]; then label="$label · $SPEC_LABEL"; fi
   banner "$label · caché KV $kv"
   local src=(-hf "$repo")
