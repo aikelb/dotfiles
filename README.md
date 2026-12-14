@@ -71,7 +71,9 @@ cmake --build ~/llama.cpp/build --config Release -j 6
 Omarchy manages most of `~/.config`, including Hyprland, Waybar, the terminal and themes, and updates those files. They are therefore not tracked here.
 Personal Hyprland tweaks belong in the override files Omarchy sources after its defaults; add those files with `chezmoi add` when needed.
 
-Omarchy's `~/.bashrc` remains in place. A script only appends the lines that load `env.sh` and `aliases.sh`.
+`~/.bashrc` is tracked here: Omarchy's template plus the lines that load `env.sh` and `aliases.sh`.
+Omarchy only installs that template once and leaves a `~/.bashrc` that already sources its `default/bash/rc` alone, so updates don't overwrite it.
+If Omarchy changes its template (`/usr/share/omarchy/default/bashrc`), copy over what you want by hand.
 The Neovim configuration is applied on top of Omarchy's LazyVim, so its theme files continue to follow `omarchy theme set`.
 
 ## Day to day
