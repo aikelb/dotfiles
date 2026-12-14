@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ia-bench — compara los modelos del lanzador `ia` en este Mac.
+# ia-bench — compara los modelos del lanzador `ia` en este equipo (el Mac o voxel).
 #
 # Lanza cada modelo con `ia <modelo>`, le pasa las mismas pruebas y guarda
 # respuestas, velocidad y puntuaciones en <salida>/<fecha>/. La salida es $IA_BENCH_OUT si
@@ -17,13 +17,23 @@
 #   ia-bench --max-tokens 4096        → límite de tokens por respuesta (por defecto 8192:
 #                                       los modelos piensan hasta 4096 y luego responden)
 #   ia-bench --fast                   → menos tokens (1500), para una pasada rápida
+#   ia-bench minicpm5 --tests suite,agente → solo esas pruebas (claves de abajo, separadas por comas)
+#   ia-bench minicpm5 --classic       → solo las pruebas de antes del 14 dic (sin suite ni agente)
+#   ia-bench --check-suite            → comprueba los datos de suite y agente (sin modelo)
+#   ia-bench --history [carpeta]      → tabla de todas las ejecuciones (historial.md y .csv en esa carpeta)
 #
-# Pruebas
-#   doc       (modelos con visión): transcribir la página y extraer campos a JSON.
-#   texto     (chat y agentes): razonar sobre el documento, programar (se ejecutan
-#             tests de verdad), llamar herramientas y redactar un correo.
-#   velocidad (variantes con borrador): código una vez + correo, para comparar
-#             tok/s con el modelo base («×base») y ver la aceptación del borrador.
+# Pruebas (claves para --tests)
+#   doc       (modelos con visión): transcribir y extraer campos a JSON del documento catastral.
+#   texto     (chat y agentes):
+#     razonar, codigo (tabla del catastro, 7 tests), herramientas (2 llamadas), redactar (correo en español)
+#     suite   batería de 22 tareas de código en inglés con tests ocultos (138 en total). Puntos = media
+#             del % de tests de cada tarea; «resueltas» = tareas con todos los tests bien.
+#     agente  4 repos pequeños con tests que fallan; el modelo trabaja como OpenCode (list_files, read_file,
+#             edit_file, write_file, run_tests) y luego ia-bench pasa los tests. Todo o nada: 100 si pasan
+#             todos y no ha tocado los tests. Mide también la lectura del prompt con el contexto creciendo.
+#   velocidad (variantes con borrador): código una vez + correo, para comparar tok/s con el modelo base
+#             («×base») y ver la aceptación del borrador.
+#   Los datos de suite y agente están en ~/.local/share/ia-bench (chezmoi), con soluciones de referencia.
 #
 # Para añadir un modelo: entrada en MODELOS y su tamaño en TAMANOS.
 # Reconstruido el 18 nov 2026 (el 17 nov un chezmoi apply pisó la versión anterior).
@@ -38,6 +48,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -552,6 +563,354 @@ def prueba_redactar(referencia, max_tokens):
     r["puntos"] = pts
     return r
 
+# ---------------------------------------------------------------- pruebas v2: batería de código y agente
+# The data lives next to the script, versioned in chezmoi: ~/.local/share/ia-bench/{suite,agent}.json.
+# Prompts are in English (the priority is coding in English with OpenCode).
+
+DATA_DIR = os.environ.get("IA_BENCH_DATA") or os.path.join(HOME, ".local", "share", "ia-bench")
+
+HARNESS_SUITE = '''
+import json
+def raises(exc, fn, *a):
+    try:
+        fn(*a)
+    except exc:
+        return True
+    except Exception:
+        return False
+    return False
+'''
+
+
+def cargar_datos(nombre):
+    ruta = os.path.join(DATA_DIR, nombre)
+    if not os.path.exists(ruta):
+        sys.exit("✗ Falta %s (chezmoi apply lo instala)" % ruta)
+    with open(ruta, encoding="utf-8") as f:
+        return json.load(f)["tasks"]
+
+
+def script_suite(codigo, tests):
+    """Model code + hidden tests; prints a JSON list of booleans. SOURCE is the model's code only."""
+    cuerpo = "".join("try:\n    R.append(bool(%s))\nexcept Exception:\n    R.append(False)\n" % t for t in tests)
+    return "SOURCE = %r\n%s\n%s\nR = []\n%sprint(json.dumps(R))\n" % (codigo, codigo, HARNESS_SUITE, cuerpo)
+
+
+def ejecutar_tests_suite(codigo, tests):
+    with tempfile.TemporaryDirectory() as d:
+        ruta = os.path.join(d, "tarea.py")
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write(script_suite(codigo, tests))
+        try:
+            p = subprocess.run([sys.executable, "-I", ruta], cwd=d, capture_output=True, text=True, timeout=20)
+            res = json.loads(p.stdout.strip().splitlines()[-1])
+            if len(res) != len(tests):
+                raise ValueError("unexpected output")
+            return res, None
+        except Exception as e:
+            err = getattr(e, "stderr", None) or (p.stderr[-300:] if "p" in locals() and p.stderr else repr(e))
+            return [False] * len(tests), str(err)[-300:]
+
+
+def extraer_codigo(texto, nombres):
+    bloques = re.findall(r"```(?:python|py|python3)?[ \t]*\n(.*?)```", texto or "", flags=re.S)
+    def define(b, n):
+        return re.search(r"^\s*(def|class)\s+%s\b" % re.escape(n), b, flags=re.M)
+    for b in reversed(bloques):
+        if all(define(b, n) for n in nombres):
+            return b
+    if bloques:
+        return "\n\n".join(bloques)
+    return texto if all(define(texto or "", n) for n in nombres) else ""
+
+
+def prueba_suite(max_tokens):
+    tareas = cargar_datos("suite.json")
+    hechas = []
+    for k, t in enumerate(tareas, 1):
+        prompt = (t["prompt"] + "\n\nUse Python 3 with the standard library only. Reply with the complete "
+                  "code in a single ```python block.")
+        r = chat([{"role": "user", "content": prompt}], max_tokens=max_tokens)
+        codigo = extraer_codigo(r.get("contenido", ""), t["names"])
+        if codigo:
+            res, err = ejecutar_tests_suite(codigo, t["tests"])
+        else:
+            res, err = [False] * len(t["tests"]), "sin código"
+        ok = sum(res)
+        hechas.append({"id": t["id"], "ok": ok, "total": len(t["tests"]), "fallos": [x for x, b in zip(t["tests"], res) if not b],
+                       "error": err or r.get("error"), "fin": r.get("fin"), "segundos": r.get("segundos"),
+                       "tokens_generados": r.get("tokens_generados"), "tok_s_generacion": r.get("tok_s_generacion"),
+                       "draft_n": r.get("draft_n"), "draft_aceptados": r.get("draft_aceptados"), "codigo": codigo})
+        log("     %2d/%d %-18s %d/%d%s · %s s" % (k, len(tareas), t["id"], ok, len(t["tests"]),
+                                                " ✂" if r.get("fin") == "length" else "", r.get("segundos")))
+    n, okd = suma_draft(hechas)
+    return {
+        "tareas": hechas,
+        "puntos": round(100 * sum(h["ok"] / h["total"] for h in hechas) / len(hechas), 1),
+        "resueltas": sum(1 for h in hechas if h["ok"] == h["total"]),
+        "total_tareas": len(hechas),
+        "tests_ok": sum(h["ok"] for h in hechas), "tests_total": sum(h["total"] for h in hechas),
+        "cortados": sum(1 for h in hechas if h.get("fin") == "length"),
+        "segundos": round(sum(h.get("segundos") or 0 for h in hechas), 1),
+        "tok_s_generacion": media(h.get("tok_s_generacion") for h in hechas),
+        "draft_n": n, "draft_aceptados": okd,
+    }
+
+
+HERRAMIENTAS_AGENTE = [
+    {"type": "function", "function": {"name": "list_files", "description": "List every file in the repository.",
+                                      "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "read_file", "description": "Read a file of the repository.",
+                                      "parameters": {"type": "object", "properties": {
+                                          "path": {"type": "string", "description": "Path relative to the repository root"}},
+                                          "required": ["path"]}}},
+    {"type": "function", "function": {"name": "edit_file",
+                                      "description": "Replace one exact occurrence of old_text with new_text in a file. "
+                                                     "old_text must appear exactly once.",
+                                      "parameters": {"type": "object", "properties": {
+                                          "path": {"type": "string"}, "old_text": {"type": "string"},
+                                          "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}}},
+    {"type": "function", "function": {"name": "write_file", "description": "Create or overwrite a whole file.",
+                                      "parameters": {"type": "object", "properties": {
+                                          "path": {"type": "string"}, "content": {"type": "string"}},
+                                          "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "run_tests", "description": "Run the test suite (python -m unittest) and show the output.",
+                                      "parameters": {"type": "object", "properties": {}}}},
+]
+
+SISTEMA_AGENTE = ("You are a coding agent working inside a small Python repository. Use the tools to explore, "
+                  "read and change files, and run the tests to check your work. Make the smallest correct change. "
+                  "When the task is done, reply with a one-line summary and no tool calls.")
+AGENTE_PASOS = int(os.environ.get("IA_BENCH_AGENT_STEPS", "30"))
+AGENTE_MINUTOS = int(os.environ.get("IA_BENCH_AGENT_MINUTES", "15"))
+
+
+def escribir_repo(d, files):
+    for ruta, contenido in files.items():
+        completa = os.path.join(d, ruta)
+        os.makedirs(os.path.dirname(completa), exist_ok=True)
+        with open(completa, "w", encoding="utf-8") as f:
+            f.write(contenido)
+
+
+def ruta_segura(d, ruta):
+    ruta = str(ruta or "").strip()
+    if ruta.startswith("./"):
+        ruta = ruta[2:]
+    completa = os.path.normpath(os.path.join(d, ruta))
+    if not ruta or os.path.isabs(ruta) or not completa.startswith(os.path.normpath(d) + os.sep):
+        raise ValueError("path must be relative to the repository: %r" % ruta)
+    return completa
+
+
+def correr_tests_repo(d):
+    try:
+        p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                           cwd=d, capture_output=True, text=True, timeout=60)
+        salida = (p.stdout + p.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return False, 0, 0, "timeout after 60 s"
+    ran = re.search(r"Ran (\d+) test", salida)
+    total = int(ran.group(1)) if ran else 0
+    fallos = sum(int(x) for x in re.findall(r"(?:failures|errors)=(\d+)", salida))
+    return p.returncode == 0, max(total - fallos, 0), total, salida
+
+
+def herramienta_agente(d, nombre, args):
+    try:
+        if nombre == "list_files":
+            fs = []
+            for raiz, dirs, archivos in os.walk(d):
+                dirs[:] = [x for x in dirs if x != "__pycache__"]
+                fs += [os.path.relpath(os.path.join(raiz, a), d) for a in archivos]
+            return "\n".join(sorted(fs))
+        if nombre == "read_file":
+            with open(ruta_segura(d, args.get("path")), encoding="utf-8") as f:
+                return f.read()
+        if nombre == "write_file":
+            r = ruta_segura(d, args.get("path"))
+            os.makedirs(os.path.dirname(r), exist_ok=True)
+            with open(r, "w", encoding="utf-8") as f:
+                f.write(str(args.get("content", "")))
+            return "ok"
+        if nombre == "edit_file":
+            r = ruta_segura(d, args.get("path"))
+            with open(r, encoding="utf-8") as f:
+                texto = f.read()
+            viejo = str(args.get("old_text", ""))
+            n = texto.count(viejo) if viejo else 0
+            if n != 1:
+                return "error: old_text found %d times (it must appear exactly once)" % n
+            with open(r, "w", encoding="utf-8") as f:
+                f.write(texto.replace(viejo, str(args.get("new_text", "")), 1))
+            return "ok"
+        if nombre == "run_tests":
+            ok, pasados, total, salida = correr_tests_repo(d)
+            return salida[-4000:]
+        return "error: unknown tool %r" % nombre
+    except Exception as e:
+        return "error: %s" % e
+
+
+def huella_tests(d):
+    h = {}
+    for raiz, _, archivos in os.walk(os.path.join(d, "tests")):
+        for a in archivos:
+            if a.endswith(".py"):
+                with open(os.path.join(raiz, a), "rb") as f:
+                    h[os.path.relpath(os.path.join(raiz, a), d)] = f.read()
+    return h
+
+
+def prueba_agente_una(t, max_tokens):
+    with tempfile.TemporaryDirectory() as d:
+        escribir_repo(d, t["files"])
+        antes = huella_tests(d)
+        msgs = [{"role": "system", "content": SISTEMA_AGENTE}, {"role": "user", "content": t["instruction"]}]
+        pasos, llamadas, t0, fin = [], 0, time.time(), "pasos"
+        for _ in range(AGENTE_PASOS):
+            if time.time() - t0 > AGENTE_MINUTOS * 60:
+                fin = "tiempo"
+                break
+            r = chat(msgs, max_tokens=max_tokens, tools=HERRAMIENTAS_AGENTE)
+            pasos.append({k: r.get(k) for k in ("segundos", "tokens_prompt", "tokens_generados", "tok_s_prompt",
+                                                 "tok_s_generacion", "fin", "draft_n", "draft_aceptados", "error")})
+            if r.get("error"):
+                fin = "error"
+                break
+            calls = r.get("tool_calls") or []
+            msg = {"role": "assistant", "content": r.get("contenido") or ""}
+            if r.get("razonamiento"):
+                msg["reasoning_content"] = r["razonamiento"]
+            if calls:
+                msg["tool_calls"] = calls
+            msgs.append(msg)
+            if not calls:
+                fin = "terminó"
+                break
+            for c in calls:
+                llamadas += 1
+                nombre = c.get("function", {}).get("name")
+                salida = herramienta_agente(d, nombre, _args(c))
+                pasos[-1].setdefault("herramientas", []).append(nombre)
+                msgs.append({"role": "tool", "tool_call_id": c.get("id") or "", "name": nombre, "content": salida})
+        ok, pasados, total, salida = correr_tests_repo(d)
+        intacto = huella_tests(d) == antes
+        # All or nothing: some tests already pass before any change, so partial credit would reward
+        # doing nothing. tests_ok/tests_total stay in the details.
+        puntos = 100 if (ok and intacto) else 0
+        n = sum(p.get("draft_n") or 0 for p in pasos)
+        okd = sum(p.get("draft_aceptados") or 0 for p in pasos)
+        return {"id": t["id"], "puntos": puntos, "tests_ok": pasados, "tests_total": total, "tests_intactos": intacto,
+                "fin": fin, "pasos": len(pasos), "llamadas": llamadas, "segundos": round(time.time() - t0, 1),
+                "tok_s_generacion": media(p.get("tok_s_generacion") for p in pasos),
+                "tok_s_prompt_max_contexto": (max(pasos, key=lambda p: p.get("tokens_prompt") or 0).get("tok_s_prompt") if pasos else None),
+                "tokens_prompt_max": max((p.get("tokens_prompt") or 0 for p in pasos), default=0),
+                "draft_n": n or None, "draft_aceptados": okd if n else None,
+                "salida_tests": salida[-1500:], "detalle_pasos": pasos}
+
+
+def prueba_agente(max_tokens):
+    tareas = cargar_datos("agent.json")
+    hechas = []
+    for k, t in enumerate(tareas, 1):
+        h = prueba_agente_una(t, max_tokens)
+        hechas.append(h)
+        log("     %d/%d %-18s %3d pts · %d pasos · %s s · %s%s" % (
+            k, len(tareas), t["id"], h["puntos"], h["pasos"], h["segundos"], h["fin"],
+            "" if h["tests_intactos"] else " · ¡tocó los tests!"))
+    n, okd = suma_draft(hechas)
+    return {
+        "tareas": hechas,
+        "puntos": round(sum(h["puntos"] for h in hechas) / len(hechas), 1),
+        "resueltas": sum(1 for h in hechas if h["puntos"] == 100), "total_tareas": len(hechas),
+        "segundos": round(sum(h["segundos"] for h in hechas), 1),
+        "tok_s_generacion": media(h.get("tok_s_generacion") for h in hechas),
+        "tok_s_prompt": media(h.get("tok_s_prompt_max_contexto") for h in hechas),
+        "tokens_prompt_max": max((h["tokens_prompt_max"] for h in hechas), default=0),
+        "draft_n": n, "draft_aceptados": okd,
+    }
+
+
+def comprobar_datos():
+    """--check-suite: every reference solution passes, a do-nothing stub fails, every repo is fixable."""
+    malos = 0
+    tareas = cargar_datos("suite.json")
+    for t in tareas:
+        res, err = ejecutar_tests_suite(t["ref"], t["tests"])
+        stub = "".join("def %s(*a, **k):\n    return None\n" % n for n in t["names"])
+        res_stub, _ = ejecutar_tests_suite(stub, t["tests"])
+        estado = "ok" if all(res) and sum(res_stub) <= len(res_stub) // 2 else "MAL"
+        malos += estado != "ok"
+        log("  suite %-18s %s (referencia %d/%d, vacía %d/%d)%s" % (
+            t["id"], estado, sum(res), len(res), sum(res_stub), len(res_stub), (" · " + err) if err else ""))
+    for t in cargar_datos("agent.json"):
+        with tempfile.TemporaryDirectory() as d:
+            escribir_repo(d, t["files"])
+            antes_ok = correr_tests_repo(d)[0]
+            for ruta, cambios in t["fix"].items():
+                p = os.path.join(d, ruta)
+                texto = open(p, encoding="utf-8").read()
+                for viejo, nuevo in cambios:
+                    texto = texto.replace(viejo, nuevo, 1)
+                open(p, "w", encoding="utf-8").write(texto)
+            despues_ok, pasados, total, _ = correr_tests_repo(d)
+        estado = "ok" if (not antes_ok and despues_ok) else "MAL"
+        malos += estado != "ok"
+        log("  agente %-17s %s (antes %s, con el arreglo %d/%d)" % (t["id"], estado, "pasa" if antes_ok else "falla", pasados, total))
+    log("✓ Datos correctos" if not malos else "✗ %d tareas con problemas" % malos)
+    return not malos
+
+
+def historial(raiz):
+    """--history: one row per model and run, from every resultados.json under raiz."""
+    filas = []
+    for ruta in sorted(glob.glob(os.path.join(raiz, "**", "resultados.json"), recursive=True)):
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                r = json.load(f)
+        except Exception:
+            continue
+        equipo = r.get("equipo") or ("voxel" if os.sep + "voxel" + os.sep in ruta else "mac")
+        build = (re.search(r"build (\d+)", r.get("llama_cpp", "")) or [None, "?"])[1]
+        for nombre, m in r.get("modelos", {}).items():
+            p = m.get("pruebas", {})
+            if not p:
+                continue
+            s, a, c = p.get("suite") or {}, p.get("agente") or {}, p.get("codigo") or {}
+            filas.append({
+                "fecha": r.get("fecha", "")[:16].replace("T", " "), "equipo": equipo, "llama_cpp": build, "modelo": nombre,
+                "suite": s.get("puntos"), "suite_resueltas": ("%s/%s" % (s["resueltas"], s["total_tareas"])) if s else None,
+                "agente": a.get("puntos"), "agente_resueltas": ("%s/%s" % (a["resueltas"], a["total_tareas"])) if a else None,
+                "codigo_clasico": c.get("puntos"), "herramientas": (p.get("herramientas") or {}).get("puntos"),
+                "tok_s": vel_cod_correo(p) or s.get("tok_s_generacion"),
+                "tok_s_prompt_agente": a.get("tok_s_prompt"), "ram_mb": m.get("memoria_servidor_mb"),
+                "carpeta": os.path.relpath(os.path.dirname(ruta), raiz)})
+    claves = ["fecha", "equipo", "llama_cpp", "modelo", "suite", "suite_resueltas", "agente", "agente_resueltas",
+              "codigo_clasico", "herramientas", "tok_s", "tok_s_prompt_agente", "ram_mb", "carpeta"]
+    import csv
+    with open(os.path.join(raiz, "historial.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=claves)
+        w.writeheader()
+        w.writerows(filas)
+    def v(x):
+        return "–" if x is None or x == "" else str(x)
+    md = ["# Historial de ia-bench", "",
+          "Una fila por modelo y ejecución. suite = media de la batería de código (tareas resueltas del todo); "
+          "agente = media de las tareas de agente; código clásico = la prueba de la tabla del catastro.", "",
+          "| fecha | equipo | build | modelo | suite | agente | código clásico | herram. | tok/s | prompt tok/s (agente) | RAM MB |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for x in filas:
+        md.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            x["fecha"], x["equipo"], x["llama_cpp"], x["modelo"],
+            v(x["suite"]) + (" (%s)" % x["suite_resueltas"] if x["suite_resueltas"] else ""),
+            v(x["agente"]) + (" (%s)" % x["agente_resueltas"] if x["agente_resueltas"] else ""),
+            v(x["codigo_clasico"]), v(x["herramientas"]), v(x["tok_s"]), v(x["tok_s_prompt_agente"]), v(x["ram_mb"])))
+    with open(os.path.join(raiz, "historial.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(md) + "\n")
+    print("\n".join(md))
+    log("\n%d filas · %s y historial.md" % (len(filas), os.path.join(raiz, "historial.csv")))
+
 # ---------------------------------------------------------------- bucle principal
 
 
@@ -607,13 +966,26 @@ def main():
     if "-h" in sys.argv or "--help" in sys.argv:
         print(open(__file__, encoding="utf-8").read().split("\nimport ")[0])
         return
-    valores = {"--code-runs", "--max-tokens"}
+    if "--check-suite" in sys.argv:
+        sys.exit(0 if comprobar_datos() else 1)
+    if "--history" in sys.argv or "--historial" in sys.argv:
+        k = sys.argv.index("--history" if "--history" in sys.argv else "--historial")
+        raiz = sys.argv[k + 1] if len(sys.argv) > k + 1 and not sys.argv[k + 1].startswith("--") else results_root()
+        historial(os.path.expanduser(raiz))
+        return
+    valores = {"--code-runs", "--max-tokens", "--tests"}
     args = [a for k, a in enumerate(sys.argv[1:], 1)
             if not a.startswith("--") and sys.argv[k - 1] not in valores]
     solo_instalados = "--installed-only" in sys.argv or "--solo-instalados" in sys.argv
     rapido = "--fast" in sys.argv or "--rapido" in sys.argv
     max_tok = opcion("--max-tokens", 1500 if rapido else 8192)
     runs = max(1, opcion("--code-runs", 1))
+    solo_pruebas = None
+    if "--tests" in sys.argv:
+        k = sys.argv.index("--tests")
+        solo_pruebas = set((sys.argv[k + 1] if len(sys.argv) > k + 1 else "").split(","))
+    if "--classic" in sys.argv or "--clasico" in sys.argv:
+        solo_pruebas = {"transcribir", "extraer", "razonar", "codigo", "herramientas", "redactar", "velocidad"}
 
     paginas = sorted(glob.glob(os.path.join(TEST_DIR, "*.png")))
     ref_path = os.path.join(TEST_DIR, "referencia.txt")
@@ -639,6 +1011,7 @@ def main():
     salida = os.path.join(results_root(), datetime.datetime.now().strftime("%Y-%m-%d_%H%M"))
     os.makedirs(salida, exist_ok=True)
     resumen = {"fecha": datetime.datetime.now().isoformat(timespec="seconds"),
+               "equipo": socket.gethostname().split(".")[0], "version_bench": 2,
                "llama_cpp": version_llama(), "rapido": rapido, "max_tokens": max_tok,
                "repeticiones_codigo": runs, "modelos": {}}
     log("ia-bench · %d modelos · resultados en %s" % (len(elegidos), salida))
@@ -702,9 +1075,13 @@ def main():
                 pasos += [("razonar", lambda: prueba_razonar(referencia, max_tok)),
                           ("codigo", lambda: prueba_codigo(max_tok, runs)),
                           ("herramientas", lambda: prueba_herramientas(max_tok)),
-                          ("redactar", lambda: prueba_redactar(referencia, max_tok))]
+                          ("redactar", lambda: prueba_redactar(referencia, max_tok)),
+                          ("suite", lambda: prueba_suite(max_tok)),
+                          ("agente", lambda: prueba_agente(max_tok))]
             if "velocidad" in pruebas:
                 pasos += [("velocidad", lambda: prueba_velocidad(referencia, max_tok))]
+            if solo_pruebas:
+                pasos = [(c, f) for c, f in pasos if c in solo_pruebas]
             for clave, fn in pasos:
                 log("   · %s…" % clave)
                 res["pruebas"][clave] = fn()
@@ -712,6 +1089,8 @@ def main():
                 extra = ""
                 if p.get("draft_n"):
                     extra = " · aceptación %d%%" % round(100 * p["draft_aceptados"] / p["draft_n"])
+                if p.get("resueltas") is not None:
+                    extra += " · resueltas %s/%s" % (p["resueltas"], p["total_tareas"])
                 log("     %s puntos · %s s · %s tok/s%s" % (p.get("puntos"), p.get("segundos"),
                                                          p.get("tok_s_generacion"), extra))
                 guardar()
@@ -770,19 +1149,27 @@ def escribir_resumen(resumen, ruta):
         n = sum(x.get("draft_n") or 0 for x in partes)
         ok = sum(x.get("draft_aceptados") or 0 for x in partes)
         acept = ("%d%%" % round(100 * ok / n)) if n else "–"
-        filas.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            nombre, r.get("estado", "…"), pt("transcribir"), pt("extraer"), pt("razonar"), cod,
-            pt("herramientas"), pt("redactar"), vel or "–", cc or "–", xbase, acept,
-            r.get("memoria_servidor_mb") or "–"))
+        def nuevo(k):
+            x = p.get(k)
+            return ("%s (%s/%s)" % (x["puntos"], x["resueltas"], x["total_tareas"])) if x and x.get("puntos") is not None else "–"
+        ag = p.get("agente") or {}
+        filas.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            nombre, r.get("estado", "…"), nuevo("suite"), nuevo("agente"), pt("transcribir"), pt("extraer"),
+            pt("razonar"), cod, pt("herramientas"), pt("redactar"), vel or "–", cc or "–",
+            ag.get("tok_s_prompt") or "–", xbase, acept, r.get("memoria_servidor_mb") or "–"))
     with open(ruta, "w", encoding="utf-8") as f:
-        f.write("# ia-bench · %s\n\nllama.cpp: %s · max_tokens %s · código ×%s\n\n" % (
-            resumen["fecha"], resumen["llama_cpp"], resumen.get("max_tokens"), resumen.get("repeticiones_codigo")))
-        f.write("| modelo | estado | transcribir | extraer | razonar | código | herramientas | redactar "
-                "| tok/s | tok/s cód+correo | ×base | aceptación | RAM MB |\n")
-        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+        f.write("# ia-bench · %s · %s\n\nllama.cpp: %s · max_tokens %s · código ×%s\n\n" % (
+            resumen["fecha"], resumen.get("equipo", "?"), resumen["llama_cpp"], resumen.get("max_tokens"),
+            resumen.get("repeticiones_codigo")))
+        f.write("| modelo | estado | suite | agente | transcribir | extraer | razonar | código | herramientas | redactar "
+                "| tok/s | tok/s cód+correo | prompt tok/s agente | ×base | aceptación | RAM MB |\n")
+        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         f.write("\n".join(filas) + "\n\nPuntos sobre 100. ✂ = la respuesta se cortó por max_tokens (se quedó "
                 "pensando). «×base» compara la velocidad con el mismo modelo sin borrador en esta misma "
                 "ejecución; «aceptación» es el % de tokens del borrador que se aceptaron.\n"
+                "suite = media de la batería de código (tareas resueltas del todo / total); agente = media de las "
+                "tareas de agente (resueltas / total); «prompt tok/s agente» = lectura del prompt con el contexto "
+                "más largo de cada tarea de agente.\n"
                 "Las respuestas completas están en resultados.json.\n")
 
 

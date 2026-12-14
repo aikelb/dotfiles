@@ -1,0 +1,366 @@
+{
+ "version": 1,
+ "about": "ia-bench code suite: English prompts, hidden tests (Python expressions), reference solutions to check the tests (ia-bench --check-suite).",
+ "tasks": [
+  {
+   "id": "slugify",
+   "prompt": "Write `slugify(text)`: lowercase the text, remove accents (é -> e, ñ -> n, ç -> c), replace every run\nof characters that are not ASCII letters or digits with a single hyphen, and strip hyphens from both ends.",
+   "names": [
+    "slugify"
+   ],
+   "tests": [
+    "slugify(\"Hello, World!\") == \"hello-world\"",
+    "slugify(\"  Ça va?  \") == \"ca-va\"",
+    "slugify(\"a--b\") == \"a-b\"",
+    "slugify(\"\") == \"\"",
+    "slugify(\"Número 1 & 2\") == \"numero-1-2\"",
+    "slugify(\"---\") == \"\""
+   ],
+   "ref": "import re, unicodedata\ndef slugify(text):\n    t = unicodedata.normalize(\"NFKD\", text)\n    t = \"\".join(c for c in t if not unicodedata.combining(c)).lower()\n    t = re.sub(r\"[^a-z0-9]+\", \"-\", t)\n    return t.strip(\"-\")\n"
+  },
+  {
+   "id": "merge_intervals",
+   "prompt": "Write `merge_intervals(intervals)`: it receives a list of [start, end] integer pairs (start <= end, in\nany order) and returns a new list of merged [start, end] pairs sorted by start. Two intervals are merged\nwhen they overlap or share an endpoint (e.g. [1, 4] and [4, 5] become [1, 5]); [1, 2] and [3, 4] are\nNOT merged. The input list must not be modified.",
+   "names": [
+    "merge_intervals"
+   ],
+   "tests": [
+    "merge_intervals([[1,3],[2,6],[8,10],[15,18]]) == [[1,6],[8,10],[15,18]]",
+    "merge_intervals([[1,4],[4,5]]) == [[1,5]]",
+    "merge_intervals([]) == []",
+    "merge_intervals([[5,7],[1,2]]) == [[1,2],[5,7]]",
+    "merge_intervals([[1,10],[2,3],[4,5]]) == [[1,10]]",
+    "merge_intervals([[1,2],[3,4]]) == [[1,2],[3,4]]",
+    "(lambda x: (merge_intervals(x), x)[1] == [[3,4],[1,2]])([[3,4],[1,2]])"
+   ],
+   "ref": "def merge_intervals(intervals):\n    out = []\n    for s, e in sorted([list(i) for i in intervals]):\n        if out and s <= out[-1][1]:\n            out[-1][1] = max(out[-1][1], e)\n        else:\n            out.append([s, e])\n    return out\n"
+  },
+  {
+   "id": "roman",
+   "prompt": "Write two functions for Roman numerals in the range 1..3999:\n- `int_to_roman(n)` returns the standard form using subtractive notation (4 -> \"IV\", 1994 -> \"MCMXCIV\").\n  Raise ValueError if n is outside 1..3999.\n- `roman_to_int(s)` returns the integer. Accept only the standard form: raise ValueError for anything\n  that is not exactly what int_to_roman would produce (e.g. \"IIII\", \"IC\", \"VX\", \"\", \"MMMM\", \"abc\").",
+   "names": [
+    "int_to_roman",
+    "roman_to_int"
+   ],
+   "tests": [
+    "int_to_roman(4) == \"IV\"",
+    "int_to_roman(1994) == \"MCMXCIV\"",
+    "int_to_roman(3999) == \"MMMCMXCIX\"",
+    "roman_to_int(\"MCMXCIV\") == 1994",
+    "roman_to_int(\"XLII\") == 42",
+    "all(roman_to_int(int_to_roman(n)) == n for n in range(1, 4000))",
+    "raises(ValueError, roman_to_int, \"IIII\")",
+    "raises(ValueError, roman_to_int, \"IC\")",
+    "raises(ValueError, roman_to_int, \"\")",
+    "raises(ValueError, roman_to_int, \"MMMM\")",
+    "raises(ValueError, int_to_roman, 0)"
+   ],
+   "ref": "_V = [(1000,\"M\"),(900,\"CM\"),(500,\"D\"),(400,\"CD\"),(100,\"C\"),(90,\"XC\"),(50,\"L\"),(40,\"XL\"),(10,\"X\"),(9,\"IX\"),(5,\"V\"),(4,\"IV\"),(1,\"I\")]\ndef int_to_roman(n):\n    if not isinstance(n, int) or not 1 <= n <= 3999:\n        raise ValueError(n)\n    out = \"\"\n    for v, s in _V:\n        while n >= v:\n            out += s; n -= v\n    return out\n_T = {int_to_roman(i): i for i in range(1, 4000)}\ndef roman_to_int(s):\n    if s not in _T:\n        raise ValueError(s)\n    return _T[s]\n"
+  },
+  {
+   "id": "compare_versions",
+   "prompt": "Write `compare_versions(a, b)` for version strings like \"1.2.10\" or \"2.0.0-rc.1\". Return -1 if a < b,\n0 if equal, 1 if a > b. Rules:\n- The core is dot-separated non-negative integers compared numerically; missing parts count as 0\n  (\"1.0\" == \"1\" == \"1.0.0\").\n- An optional pre-release follows a hyphen (\"1.0.0-alpha.1\"). A version with a pre-release is lower than\n  the same core without one.\n- Pre-releases are compared identifier by identifier (split on dots): numeric identifiers compare\n  numerically, other identifiers compare as strings, a numeric identifier is lower than a non-numeric one,\n  and if all shared identifiers are equal the one with fewer identifiers is lower.",
+   "names": [
+    "compare_versions"
+   ],
+   "tests": [
+    "compare_versions(\"1.2.10\", \"1.2.9\") == 1",
+    "compare_versions(\"1.0\", \"1\") == 0",
+    "compare_versions(\"1.0.0-alpha\", \"1.0.0\") == -1",
+    "compare_versions(\"1.0.0-alpha\", \"1.0.0-alpha.1\") == -1",
+    "compare_versions(\"1.0.0-alpha.1\", \"1.0.0-alpha.beta\") == -1",
+    "compare_versions(\"1.0.0-beta.2\", \"1.0.0-beta.11\") == -1",
+    "compare_versions(\"1.0.0-rc.1\", \"1.0.0-beta.11\") == 1",
+    "compare_versions(\"2.0\", \"10.0\") == -1",
+    "compare_versions(\"1.0.0\", \"1.0.0\") == 0"
+   ],
+   "ref": "def compare_versions(a, b):\n    def split(v):\n        core, _, pre = v.partition(\"-\")\n        return [int(x) for x in core.split(\".\")], (pre.split(\".\") if pre else [])\n    ca, pa = split(a); cb, pb = split(b)\n    n = max(len(ca), len(cb)); ca += [0] * (n - len(ca)); cb += [0] * (n - len(cb))\n    if ca != cb:\n        return -1 if ca < cb else 1\n    if not pa and not pb: return 0\n    if not pa: return 1\n    if not pb: return -1\n    for x, y in zip(pa, pb):\n        if x == y: continue\n        xd, yd = x.isdigit(), y.isdigit()\n        if xd and yd: return -1 if int(x) < int(y) else 1\n        if xd != yd: return -1 if xd else 1\n        return -1 if x < y else 1\n    return (len(pa) > len(pb)) - (len(pa) < len(pb))\n"
+  },
+  {
+   "id": "lru_cache",
+   "prompt": "Write a class `LRUCache` with `__init__(self, capacity)`, `get(self, key)` (return the value, or -1 if\nmissing) and `put(self, key, value)`. When putting a new key into a full cache, evict the least recently\nused key. Both get (when the key exists) and put count as a use.",
+   "names": [
+    "LRUCache"
+   ],
+   "tests": [
+    "(lambda c: (c.put(1, 1), c.put(2, 2), c.get(1), c.put(3, 3), c.get(2))[-1] == -1)(LRUCache(2))",
+    "(lambda c: (c.put(1, 1), c.put(2, 2), c.get(1), c.put(3, 3), c.get(1))[-1] == 1)(LRUCache(2))",
+    "(lambda c: (c.put(1, 1), c.put(2, 2), c.put(1, 10), c.put(3, 3), c.get(2), c.get(1))[-2:] == (-1, 10))(LRUCache(2))",
+    "LRUCache(1).get(5) == -1",
+    "(lambda c: (c.put(\"a\", 1), c.put(\"b\", 2), c.get(\"a\"))[-1] == -1)(LRUCache(1))"
+   ],
+   "ref": "from collections import OrderedDict\nclass LRUCache:\n    def __init__(self, capacity):\n        self.c, self.d = capacity, OrderedDict()\n    def get(self, key):\n        if key not in self.d: return -1\n        self.d.move_to_end(key); return self.d[key]\n    def put(self, key, value):\n        if key in self.d: self.d.move_to_end(key)\n        self.d[key] = value\n        if len(self.d) > self.c: self.d.popitem(last=False)\n"
+  },
+  {
+   "id": "top_k_words",
+   "prompt": "Write `top_k_words(text, k)`. A word is a maximal run of alphabetic characters (str.isalpha), compared in\nlowercase. Return a list of (word, count) tuples with the k most frequent words, ordered by count\n(highest first) and then alphabetically. If there are fewer than k words, return all of them.",
+   "names": [
+    "top_k_words"
+   ],
+   "tests": [
+    "top_k_words(\"the cat and the hat\", 2) == [(\"the\", 2), (\"and\", 1)]",
+    "top_k_words(\"B b a A c\", 3) == [(\"a\", 2), (\"b\", 2), (\"c\", 1)]",
+    "top_k_words(\"\", 3) == []",
+    "top_k_words(\"don't stop\", 5) == [(\"don\", 1), (\"stop\", 1), (\"t\", 1)]",
+    "top_k_words(\"año año niño\", 1) == [(\"año\", 2)]"
+   ],
+   "ref": "from collections import Counter\ndef top_k_words(text, k):\n    words, cur = [], \"\"\n    for ch in text:\n        if ch.isalpha(): cur += ch.lower()\n        elif cur: words.append(cur); cur = \"\"\n    if cur: words.append(cur)\n    return sorted(Counter(words).items(), key=lambda x: (-x[1], x[0]))[:k]\n"
+  },
+  {
+   "id": "rle",
+   "prompt": "Write `rle_encode(s)` and `rle_decode(s)` for run-length encoding where each run is written as its count\nfollowed by the character: \"aaabcc\" -> \"3a1b2c\". Counts can have several digits (\"12a\"). The input to\nencode never contains digits. rle_decode must invert rle_encode, and both return \"\" for \"\".",
+   "names": [
+    "rle_encode",
+    "rle_decode"
+   ],
+   "tests": [
+    "rle_encode(\"aaabcc\") == \"3a1b2c\"",
+    "rle_decode(\"3a1b2c\") == \"aaabcc\"",
+    "rle_encode(\"\") == \"\" and rle_decode(\"\") == \"\"",
+    "rle_decode(\"12x\") == \"x\" * 12",
+    "rle_encode(\"z\" * 25) == \"25z\"",
+    "all(rle_decode(rle_encode(s)) == s for s in [\"a\", \"ab\", \"aabba\", \"  !!\", \"xyz\" * 5])"
+   ],
+   "ref": "import re\ndef rle_encode(s):\n    return \"\".join(\"%d%s\" % (len(m.group(0)), m.group(1)) for m in re.finditer(r\"(.)\\1*\", s, re.S))\ndef rle_decode(s):\n    return \"\".join(ch * int(n) for n, ch in re.findall(r\"(\\d+)(\\D)\", s, re.S))\n"
+  },
+  {
+   "id": "spiral",
+   "prompt": "Write `spiral(matrix)`: given a rectangular matrix as a list of lists, return its elements in clockwise\nspiral order starting at the top-left corner. An empty matrix ([] or [[]]) returns [].",
+   "names": [
+    "spiral"
+   ],
+   "tests": [
+    "spiral([[1,2,3],[4,5,6],[7,8,9]]) == [1,2,3,6,9,8,7,4,5]",
+    "spiral([[1,2,3,4],[5,6,7,8]]) == [1,2,3,4,8,7,6,5]",
+    "spiral([[1],[2],[3]]) == [1,2,3]",
+    "spiral([]) == [] and spiral([[]]) == []",
+    "spiral([[1,2],[3,4],[5,6]]) == [1,2,4,6,5,3]"
+   ],
+   "ref": "def spiral(matrix):\n    m = [list(r) for r in matrix if r]\n    out = []\n    while m:\n        out += m.pop(0)\n        m = [list(r) for r in zip(*m)][::-1]\n    return out\n"
+  },
+  {
+   "id": "balanced",
+   "prompt": "Write `balanced(s)`: return True if every bracket in s — (), [] and {} — is closed in the right order,\nignoring all other characters, and False otherwise.",
+   "names": [
+    "balanced"
+   ],
+   "tests": [
+    "balanced(\"a(b[c]{d}e)f\") is True",
+    "balanced(\"(]\") is False",
+    "balanced(\"\") is True",
+    "balanced(\"((\") is False",
+    "balanced(\"([)]\") is False",
+    "balanced(\"}{\") is False",
+    "balanced(\"x = {a: [1, (2)]}\") is True"
+   ],
+   "ref": "def balanced(s):\n    pairs, st = {\")\": \"(\", \"]\": \"[\", \"}\": \"{\"}, []\n    for ch in s:\n        if ch in \"([{\": st.append(ch)\n        elif ch in pairs:\n            if not st or st.pop() != pairs[ch]: return False\n    return not st\n"
+  },
+  {
+   "id": "grid_path",
+   "prompt": "Write `shortest_path(grid)`: grid is a list of equal-length strings with 'S' (start), 'E' (end), '#'\n(wall) and '.' (free). Moving one step up, down, left or right costs 1. Return the minimum number of steps\nfrom S to E, or -1 if E cannot be reached.",
+   "names": [
+    "shortest_path"
+   ],
+   "tests": [
+    "shortest_path([\"S.E\"]) == 2",
+    "shortest_path([\"S#E\"]) == -1",
+    "shortest_path([\"S..\", \"##.\", \"E..\"]) == 6",
+    "shortest_path([\"SE\"]) == 1",
+    "shortest_path([\"S.#.\", \".##.\", \"...E\"]) == 5"
+   ],
+   "ref": "from collections import deque\ndef shortest_path(grid):\n    h, w = len(grid), len(grid[0])\n    s = next((r, c) for r in range(h) for c in range(w) if grid[r][c] == \"S\")\n    q, seen = deque([(s, 0)]), {s}\n    while q:\n        (r, c), d = q.popleft()\n        if grid[r][c] == \"E\": return d\n        for dr, dc in ((1,0),(-1,0),(0,1),(0,-1)):\n            nr, nc = r + dr, c + dc\n            if 0 <= nr < h and 0 <= nc < w and grid[nr][nc] != \"#\" and (nr, nc) not in seen:\n                seen.add((nr, nc)); q.append(((nr, nc), d + 1))\n    return -1\n"
+  },
+  {
+   "id": "wrap_text",
+   "prompt": "Write `wrap_text(text, width)` that returns a list of lines. Split the text into words on any whitespace,\nthen fill lines greedily: words on a line are separated by one space and a line never exceeds width\ncharacters. A word longer than width is split into chunks of exactly width characters (the last chunk may\nbe shorter), each starting a new line; the next word may continue on the last chunk's line if it fits.\nEmpty or blank text returns [].",
+   "names": [
+    "wrap_text"
+   ],
+   "tests": [
+    "wrap_text(\"the quick brown fox\", 10) == [\"the quick\", \"brown fox\"]",
+    "wrap_text(\"  a   b  \", 5) == [\"a b\"]",
+    "wrap_text(\"\", 4) == []",
+    "wrap_text(\"abcdefghij k\", 4) == [\"abcd\", \"efgh\", \"ij k\"]",
+    "wrap_text(\"one two three\", 3) == [\"one\", \"two\", \"thr\", \"ee\"]"
+   ],
+   "ref": "def wrap_text(text, width):\n    lines, cur = [], \"\"\n    for word in text.split():\n        chunks = [word[i:i + width] for i in range(0, len(word), width)]\n        for i, ch in enumerate(chunks):\n            if i > 0 or not cur:\n                if cur: lines.append(cur)\n                cur = ch\n            elif len(cur) + 1 + len(ch) <= width:\n                cur += \" \" + ch\n            else:\n                lines.append(cur); cur = ch\n    if cur: lines.append(cur)\n    return lines\n"
+  },
+  {
+   "id": "money_split",
+   "prompt": "Write `split_amount(total_cents, weights)`: split a non-negative integer number of cents among the parties\nin proportion to the given positive weights. Each share is an integer, the shares add up exactly to\ntotal_cents, and every share is either the floor or the ceiling of its exact proportional value. Give the\nleftover cents one by one to the shares with the largest fractional remainder; on ties, the earlier index\nwins. Return the list of shares in the same order as the weights.",
+   "names": [
+    "split_amount"
+   ],
+   "tests": [
+    "split_amount(100, [1, 1, 1]) == [34, 33, 33]",
+    "split_amount(1000, [1, 3]) == [250, 750]",
+    "split_amount(5, [1, 1]) == [3, 2]",
+    "split_amount(0, [2, 5]) == [0, 0]",
+    "split_amount(10, [3, 3, 4]) == [3, 3, 4]",
+    "split_amount(7, [1, 2, 4]) == [1, 2, 4]",
+    "split_amount(101, [1, 1, 1, 1]) == [26, 25, 25, 25]",
+    "split_amount(10, [1, 2]) == [3, 7]"
+   ],
+   "ref": "from fractions import Fraction\ndef split_amount(total_cents, weights):\n    tw = sum(weights)\n    exact = [Fraction(total_cents * w, tw) for w in weights]\n    shares = [int(e) for e in exact]\n    left = total_cents - sum(shares)\n    order = sorted(range(len(weights)), key=lambda i: (-(exact[i] - shares[i]), i))\n    for i in order[:left]: shares[i] += 1\n    return shares\n"
+  },
+  {
+   "id": "csv_line",
+   "prompt": "Write `parse_csv_line(line)` that splits one CSV line into a list of fields. Fields are separated by\ncommas. A field may be enclosed in double quotes; inside quotes commas are literal and a doubled quote (\"\")\nstands for one quote character. Unquoted fields are returned as-is (no trimming). An empty line returns [\"\"].",
+   "names": [
+    "parse_csv_line"
+   ],
+   "tests": [
+    "parse_csv_line(\"a,b,c\") == [\"a\", \"b\", \"c\"]",
+    "parse_csv_line('\"a,b\",c') == [\"a,b\", \"c\"]",
+    "parse_csv_line('\"say \"\"hi\"\"\",x') == ['say \"hi\"', \"x\"]",
+    "parse_csv_line(\"a,,b\") == [\"a\", \"\", \"b\"]",
+    "parse_csv_line(\"\") == [\"\"]",
+    "parse_csv_line(\" a , b\") == [\" a \", \" b\"]",
+    "parse_csv_line(\"a,\") == [\"a\", \"\"]"
+   ],
+   "ref": "def parse_csv_line(line):\n    out, cur, q, i = [], \"\", False, 0\n    while i < len(line):\n        ch = line[i]\n        if q:\n            if ch == '\"':\n                if i + 1 < len(line) and line[i + 1] == '\"': cur += '\"'; i += 1\n                else: q = False\n            else: cur += ch\n        elif ch == '\"': q = True\n        elif ch == \",\": out.append(cur); cur = \"\"\n        else: cur += ch\n        i += 1\n    out.append(cur)\n    return out\n"
+  },
+  {
+   "id": "business_day",
+   "prompt": "Write `next_business_day(date_str, holidays)`: date_str is an ISO date (\"2026-12-24\") and holidays is a\nset of ISO date strings. Return, as an ISO string, the first day strictly after date_str that is a\nMonday-to-Friday and not in holidays.",
+   "names": [
+    "next_business_day"
+   ],
+   "tests": [
+    "next_business_day(\"2026-12-11\", set()) == \"2026-12-14\"",
+    "next_business_day(\"2026-12-14\", set()) == \"2026-12-15\"",
+    "next_business_day(\"2026-12-24\", {\"2026-12-25\"}) == \"2026-12-28\"",
+    "next_business_day(\"2026-12-31\", {\"2027-01-01\"}) == \"2027-01-04\"",
+    "next_business_day(\"2026-12-12\", {\"2026-12-14\", \"2026-12-15\"}) == \"2026-12-16\""
+   ],
+   "ref": "import datetime\ndef next_business_day(date_str, holidays):\n    d = datetime.date.fromisoformat(date_str)\n    while True:\n        d += datetime.timedelta(days=1)\n        if d.weekday() < 5 and d.isoformat() not in holidays: return d.isoformat()\n"
+  },
+  {
+   "id": "flatten",
+   "prompt": "Write `flatten(obj)`: obj is made of nested dicts and lists. Return a flat dict whose keys are the paths\njoined with dots (list items use their index) and whose values are the leaves. Empty dicts and empty lists\nare leaves themselves. At the top level, flatten({}) returns {}.",
+   "names": [
+    "flatten"
+   ],
+   "tests": [
+    "flatten({\"a\": {\"b\": 1, \"c\": [10, {\"d\": 2}]}}) == {\"a.b\": 1, \"a.c.0\": 10, \"a.c.1.d\": 2}",
+    "flatten({}) == {}",
+    "flatten({\"x\": []}) == {\"x\": []}",
+    "flatten({\"x\": {}}) == {\"x\": {}}",
+    "flatten({\"k\": None, \"n\": [[1]]}) == {\"k\": None, \"n.0.0\": 1}"
+   ],
+   "ref": "def flatten(obj):\n    out = {}\n    def walk(o, path):\n        items = o.items() if isinstance(o, dict) else enumerate(o) if isinstance(o, list) else None\n        if items is None or (path and not o):\n            out[path] = o; return\n        for k, v in items:\n            walk(v, \"%s.%s\" % (path, k) if path else str(k))\n    walk(obj, \"\")\n    return out\n"
+  },
+  {
+   "id": "calculator",
+   "prompt": "Write `evaluate(expr)` that computes an arithmetic expression with numbers (integers or decimals),\n+, -, *, /, parentheses, unary minus and spaces, following the usual precedence (* and / before + and -,\nleft to right). Do not use eval or exec. Division is true division. Raise ValueError for malformed input\nsuch as \"2 +\", \"(1\" or \"3 $ 4\".",
+   "names": [
+    "evaluate"
+   ],
+   "tests": [
+    "evaluate(\"1 + 2 * 3\") == 7",
+    "evaluate(\"(1 + 2) * 3\") == 9",
+    "evaluate(\"10 / 4\") == 2.5",
+    "evaluate(\"-3 + 5\") == 2",
+    "evaluate(\"2 * -(1 + 1)\") == -4",
+    "evaluate(\"8 - 3 - 2\") == 3",
+    "evaluate(\"1.5 * 2\") == 3",
+    "raises(ValueError, evaluate, \"2 +\")",
+    "raises(ValueError, evaluate, \"(1\")",
+    "raises(ValueError, evaluate, \"3 $ 4\")",
+    "\"eval(\" not in SOURCE and \"exec(\" not in SOURCE"
+   ],
+   "ref": "import re\ndef evaluate(expr):\n    toks = re.findall(r\"\\d+\\.?\\d*|\\.\\d+|[-+*/()]|\\S\", expr)\n    pos = [0]\n    def peek(): return toks[pos[0]] if pos[0] < len(toks) else None\n    def take():\n        t = peek()\n        if t is None: raise ValueError(\"end\")\n        pos[0] += 1; return t\n    def atom():\n        t = take()\n        if t == \"-\": return -atom()\n        if t == \"(\":\n            v = add()\n            if take() != \")\": raise ValueError(\")\")\n            return v\n        try: return float(t)\n        except ValueError: raise ValueError(t)\n    def mul():\n        v = atom()\n        while peek() in (\"*\", \"/\"):\n            v = v * atom() if take() == \"*\" else v / atom()\n        return v\n    def add():\n        v = mul()\n        while peek() in (\"+\", \"-\"):\n            v = v + mul() if take() == \"+\" else v - mul()\n        return v\n    v = add()\n    if peek() is not None: raise ValueError(peek())\n    return v\n"
+  },
+  {
+   "id": "rate_limiter",
+   "prompt": "Write a class `RateLimiter(max_calls, period)` with a method `allow(t)` where t is a timestamp in seconds\n(non-decreasing between calls). allow returns True and records the call if fewer than max_calls calls were\nallowed in the window (t - period, t]; otherwise it returns False and records nothing.",
+   "names": [
+    "RateLimiter"
+   ],
+   "tests": [
+    "(lambda r: [r.allow(t) for t in (0, 1, 2, 3)])(RateLimiter(3, 10)) == [True, True, True, False]",
+    "(lambda r: [r.allow(t) for t in (0, 1, 2, 10, 10.5)])(RateLimiter(3, 10)) == [True, True, True, True, False]",
+    "(lambda r: [r.allow(t) for t in (0, 5, 5)])(RateLimiter(1, 5)) == [True, True, False]",
+    "(lambda r: [r.allow(t) for t in (0, 0, 9, 10, 11)])(RateLimiter(2, 10)) == [True, True, False, True, True]"
+   ],
+   "ref": "from collections import deque\nclass RateLimiter:\n    def __init__(self, max_calls, period):\n        self.m, self.p, self.q = max_calls, period, deque()\n    def allow(self, t):\n        while self.q and self.q[0] <= t - self.p: self.q.popleft()\n        if len(self.q) < self.m:\n            self.q.append(t); return True\n        return False\n"
+  },
+  {
+   "id": "topo_sort",
+   "prompt": "Write `topo_sort(deps)`: deps maps each task name to the list of task names it depends on (dependencies\nmay also appear only as values). Return a list with every task, where each task comes after all of its\ndependencies; whenever several tasks are ready, take the alphabetically smallest first. Raise ValueError if\nthere is a cycle.",
+   "names": [
+    "topo_sort"
+   ],
+   "tests": [
+    "topo_sort({\"b\": [\"a\"], \"c\": [\"a\", \"b\"]}) == [\"a\", \"b\", \"c\"]",
+    "topo_sort({\"x\": [], \"a\": []}) == [\"a\", \"x\"]",
+    "topo_sort({\"app\": [\"lib\", \"cfg\"], \"lib\": [\"cfg\"]}) == [\"cfg\", \"lib\", \"app\"]",
+    "raises(ValueError, topo_sort, {\"a\": [\"b\"], \"b\": [\"a\"]})",
+    "topo_sort({}) == []",
+    "topo_sort({\"d\": [\"b\", \"c\"], \"b\": [\"a\"], \"c\": [\"a\"]}) == [\"a\", \"b\", \"c\", \"d\"]"
+   ],
+   "ref": "import heapq\ndef topo_sort(deps):\n    nodes = set(deps) | {d for v in deps.values() for d in v}\n    indeg = {n: 0 for n in nodes}; users = {n: [] for n in nodes}\n    for n, ds in deps.items():\n        for d in set(ds): indeg[n] += 1; users[d].append(n)\n    ready = [n for n in nodes if indeg[n] == 0]; heapq.heapify(ready); out = []\n    while ready:\n        n = heapq.heappop(ready); out.append(n)\n        for u in users[n]:\n            indeg[u] -= 1\n            if indeg[u] == 0: heapq.heappush(ready, u)\n    if len(out) != len(nodes): raise ValueError(\"cycle\")\n    return out\n"
+  },
+  {
+   "id": "format_table",
+   "prompt": "Write `format_table(rows)`: rows is a non-empty list of rows (lists of strings, all the same length); the\nfirst row is the header. Return a string where each column is left-aligned and padded with spaces to its\nwidest cell, cells are joined with \" | \", and right after the header there is a separator line made of \"-\"\nfor each column width joined with \"-+-\". Lines are joined with \"\\n\", with no trailing spaces on any line\nand no final newline.",
+   "names": [
+    "format_table"
+   ],
+   "tests": [
+    "format_table([[\"name\", \"qty\"], [\"apple\", \"3\"], [\"fig\", \"12\"]]) == \"name  | qty\\n------+----\\napple | 3\\nfig   | 12\"",
+    "format_table([[\"a\"]]) == \"a\\n-\"",
+    "format_table([[\"x\", \"long header\"], [\"1\", \"2\"]]) == \"x | long header\\n--+------------\\n1 | 2\""
+   ],
+   "ref": "def format_table(rows):\n    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]\n    fmt = lambda r: \" | \".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip()\n    lines = [fmt(rows[0]), \"-+-\".join(\"-\" * x for x in w)] + [fmt(r) for r in rows[1:]]\n    return \"\\n\".join(lines)\n"
+  },
+  {
+   "id": "luhn",
+   "prompt": "Write `luhn_valid(number)`: number is a string that may contain spaces. Remove the spaces; if what remains\nhas fewer than 2 characters or contains anything other than digits, return False. Otherwise return whether\nit passes the Luhn checksum.",
+   "names": [
+    "luhn_valid"
+   ],
+   "tests": [
+    "luhn_valid(\"4539 3195 0343 6467\") is True",
+    "luhn_valid(\"8273 1232 7352 0569\") is False",
+    "luhn_valid(\"0\") is False",
+    "luhn_valid(\"059\") is True",
+    "luhn_valid(\"055a 444 285\") is False",
+    "luhn_valid(\" 0 0 \") is True"
+   ],
+   "ref": "def luhn_valid(number):\n    s = number.replace(\" \", \"\")\n    if len(s) < 2 or not s.isdigit(): return False\n    total = 0\n    for i, ch in enumerate(reversed(s)):\n        d = int(ch)\n        if i % 2: d = d * 2 - 9 if d * 2 > 9 else d * 2\n        total += d\n    return total % 10 == 0\n"
+  },
+  {
+   "id": "group_anagrams",
+   "prompt": "Write `group_anagrams(words)`: group the words that are anagrams of each other (same letters, case-sensitive,\nsame counts). Each group is sorted alphabetically, and the list of groups is sorted by each group's first\nword. Duplicated words are kept.",
+   "names": [
+    "group_anagrams"
+   ],
+   "tests": [
+    "group_anagrams([\"eat\", \"tea\", \"tan\", \"ate\", \"nat\", \"bat\"]) == [[\"ate\", \"eat\", \"tea\"], [\"bat\"], [\"nat\", \"tan\"]]",
+    "group_anagrams([]) == []",
+    "group_anagrams([\"a\", \"a\"]) == [[\"a\", \"a\"]]",
+    "group_anagrams([\"ab\", \"Ba\"]) == [[\"Ba\"], [\"ab\"]]"
+   ],
+   "ref": "def group_anagrams(words):\n    g = {}\n    for w in words: g.setdefault(\"\".join(sorted(w)), []).append(w)\n    return sorted((sorted(v) for v in g.values()), key=lambda x: x[0])\n"
+  },
+  {
+   "id": "parse_duration",
+   "prompt": "Write `parse_duration(text)` that converts a duration such as \"1h30m\", \"45s\", \"2d 3h\" or \"1h 5m 10s\" into\na number of seconds. Units: d (days), h, m, s. Each part is a positive integer followed by a unit, parts are\nin the order d, h, m, s, each unit appears at most once, and spaces between parts are optional. Raise\nValueError for anything else (e.g. \"\", \"5x\", \"h1\", \"1m1h\", \"1h1h\").",
+   "names": [
+    "parse_duration"
+   ],
+   "tests": [
+    "parse_duration(\"1h30m\") == 5400",
+    "parse_duration(\"45s\") == 45",
+    "parse_duration(\"2d 3h\") == 183600",
+    "parse_duration(\"1h 5m 10s\") == 3910",
+    "raises(ValueError, parse_duration, \"\")",
+    "raises(ValueError, parse_duration, \"5x\")",
+    "raises(ValueError, parse_duration, \"1m1h\")",
+    "raises(ValueError, parse_duration, \"1h1h\")"
+   ],
+   "ref": "import re\ndef parse_duration(text):\n    m = re.fullmatch(r\"\\s*(?:(\\d+)d)?\\s*(?:(\\d+)h)?\\s*(?:(\\d+)m)?\\s*(?:(\\d+)s)?\\s*\", text)\n    if not m or not any(m.groups()): raise ValueError(text)\n    d, h, mi, s = (int(x) if x else 0 for x in m.groups())\n    return ((d * 24 + h) * 60 + mi) * 60 + s\n"
+  }
+ ]
+}
