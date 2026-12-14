@@ -11,12 +11,21 @@ brew bundle --no-upgrade --file="{{ .chezmoi.sourceDir }}/packages/Brewfile"
 {{- else if eq .chezmoi.os "linux" -}}
 # arch.txt hash: {{ include "packages/arch.txt" | sha256sum }}
 if command -v yay >/dev/null; then
+  mapfile -t wanted < <(grep -vE '^\s*(#|$)' "{{ .chezmoi.sourceDir }}/packages/arch.txt")
+  # Only touch what's missing (yay -T also counts packages that are provided by
+  # another one, such as a -bin variant): yay asks sudo for a password even when
+  # there is nothing to install, so a re-apply with everything in place stays quiet.
+  mapfile -t missing < <(yay -T "${wanted[@]}" || true)
+  if [ "${#missing[@]}" -eq 0 ]; then
+    echo "All packages from arch.txt are installed"
+    exit 0
+  fi
   # One package at a time: an AUR package that fails to build
   # must not abort the whole apply. Failures are listed at the end.
   failed=()
-  while read -r pkg; do
+  for pkg in "${missing[@]}"; do
     yay -S --needed --noconfirm "$pkg" </dev/null || failed+=("$pkg")
-  done < <(grep -vE '^\s*(#|$)' "{{ .chezmoi.sourceDir }}/packages/arch.txt")
+  done
   if [ "${#failed[@]}" -gt 0 ]; then
     echo "Packages that failed to install (retry by hand with yay -S): ${failed[*]}" >&2
   fi
