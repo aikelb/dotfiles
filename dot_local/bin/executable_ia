@@ -12,6 +12,13 @@
 #                     2026): MoE de Qwen con 3B activos, UD-IQ4_XS de Unsloth (32 GB con la tabla PLE).
 #                     Lo común va a la gráfica y los expertos de casi todas las capas a la RAM.
 #                     Con MTP por defecto (~37 tok/s). ia qwen4 base → sin MTP.
+#   En pruebas en voxel desde el 14 dic 2026 (solo Linux; ia-bench con el mismo nombre):
+#   ia groot19      → Groot-19B-A3B (MoE, 3B activos, MTP): parte de los expertos en la RAM
+#   ia ornith9      → Ornith-1.5-9B (denso, MTP y visión): entero en la gráfica
+#   ia swe9         → SWE-at-Scale-SFT (Qwen3.5-9B afinado para arreglar código): entero en la gráfica
+#   ia bonsai27     → Ternary Bonsai 2.5 27B (Qwen3.8-27B ternario, Q2_0 con MTP): casi entero en la gráfica
+#   ia tiel35       → Tiel-Coder-35B-A3B (MoE de código, 3B activos): expertos en la RAM, como Qwen4
+#                     (los que tienen MTP lo usan por defecto; «base» lo quita)
 #   ia ocr          → Xiaomi-OCR-0: pasar documentos a texto/Markdown, muy rápido
 #   ia voice        → Chatterbox (MIT): voz (texto a voz) clonando ~/models/voices/ibai.wav.
 #                     Va en otro puerto (8090), así que puede convivir con un modelo de texto.
@@ -110,6 +117,21 @@ MINICPM5_DSPARK_FILE="$MINICPM5_DIR/MiniCPM5-15B-A2.5B-DSpark.gguf"
 PAT_QWEN4="unsloth--Qwen4-35B-A3B-GGUF"
 QWEN4_FILE="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 QWEN4_REPO="unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
+# Voxel round of 14 dec 2026 (Linux only). Each has_* looks for the exact file in the caches.
+GROOT19_REPO="GrootTeam/Groot-19B-A3B-261023-GGUF:Q4_K_M"               # Apache 2.0, 11,7 GB, MTP
+GROOT19_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
+ORNITH9_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"                     # MIT, 5,8 GB + mmproj 0,9 GB, MTP
+ORNITH9_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
+SWE9_REPO="bartowski/SWE-at-Scale_SWE-at-Scale-SFT-GGUF:Q4_K_M"        # no license stated (base Apache 2.0), 5,8 GB
+SWE9_FILE="SWE-at-Scale_SWE-at-Scale-SFT-Q4_K_M.gguf"
+PAT_SWE9="SWE-at-Scale_SWE-at-Scale-SFT-GGUF"
+# Exact file: the quant tag "Q2_0-mtp" would also match PQ2_0-mtp, which upstream llama.cpp cannot load
+BONSAI27_REPO="prism-ml/Ternary-Bonsai-2.5-27B-GGUF@Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf"   # Apache 2.0, 7,9 GB
+BONSAI27_FILE="Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf"
+PAT_BONSAI27="Ternary-Bonsai-2.5-27B-GGUF"
+TIEL35_REPO="peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP:UD-IQ4_XS"   # MIT, 18,1 GB (no MTP head found in the header)
+TIEL35_FILE="Tiel-Coder-35B-A3B-MTP-UD-IQ4_XS.gguf"
+PAT_TIEL35="Tiel-Coder-35B-A3B-GGUF-MTP"
 # Inkling 2 Mini (Apache 2.0). unsloth's root GGUFs are for Unsloth Desktop and fail in mainline
 # llama.cpp ("tensor 'blk.24.attn_q.weight' not found"); the mainline ones live in Mainline_Support/
 # with a .gguf_file extension that -hf ignores, so `ia` downloads them by URL into ~/models/inkling.
@@ -138,7 +160,9 @@ EMBLA_DIR="$MODELS/embla-metal"
 GROOT_DIR="$MODELS/groot"
 GROOT_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
 
-# Qwen4 model card, thinking mode
+# Qwen3.5-based 9B models (Ornith, SWE-at-Scale): thinking mode
+SAMPLING_QWEN35=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
+# Qwen4 model card, thinking mode (also Groot, Bonsai 2.5 and Tiel-Coder)
 SAMPLING_QWEN4=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
 # MiniCPM5 model card, thinking mode (general tasks)
 SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
@@ -154,12 +178,13 @@ SAMPLING_MINICPM5=(--temp 1.0 --top-p 0.95 --min-p 0)
 #   voice   leer textos en voz alta (texto a voz)
 ALL_TAGS="code agent chat vision docs ocr voice"
 MODEL_IDS="minicpm5 ocr voice"
-[[ -n "$IS_LINUX" ]] && MODEL_IDS="qwen4 $MODEL_IDS"
+[[ -n "$IS_LINUX" ]] && MODEL_IDS="qwen4 groot19 ornith9 swe9 bonsai27 tiel35 $MODEL_IDS"
 
 tags_of() {
   case "$1" in
     minicpm5) echo "code agent chat" ;;
-    qwen4)  echo "code agent chat" ;;
+    qwen4|groot19|swe9|bonsai27|tiel35) echo "code agent chat" ;;
+    ornith9) echo "code agent chat vision docs" ;;
     ocr)    echo "ocr docs" ;;
     voice)  echo "voice" ;;
   esac
@@ -169,13 +194,18 @@ name_of() {
   case "$1" in
     minicpm5) echo "MiniCPM5 15B · MoE 2,5B activos, 64K" ;;
     qwen4)  echo "Qwen4 35B · MoE 3B activos, expertos en la RAM, 32K" ;;
+    groot19) echo "Groot 19B · MoE 3B activos, MTP, 32K" ;;
+    ornith9) echo "Ornith-1.5 9B · denso, MTP, visión, 32K" ;;
+    swe9)   echo "SWE-at-Scale 9B · Qwen3.5-9B para arreglar código, 32K" ;;
+    bonsai27) echo "Bonsai 2.5 27B · ternario, MTP, 32K" ;;
+    tiel35) echo "Tiel-Coder 35B · MoE 3B activos, expertos en la RAM, 32K" ;;
     ocr)    echo "Xiaomi-OCR-0" ;;
     voice)  echo "Chatterbox · voz clonada, puerto $VOICE_PORT" ;;
   esac
 }
 
 testing_of() {  # modelos que aún están en pruebas
-  case "$1" in qwen4) return 0 ;; *) return 1 ;; esac
+  case "$1" in qwen4|groot19|ornith9|swe9|bonsai27|tiel35) return 0 ;; *) return 1 ;; esac
 }
 
 fmt_tags() {
@@ -213,6 +243,11 @@ installed_id() {
   case "$1" in
     minicpm5) has_minicpm5 ;;
     qwen4)  has_qwen4 ;;
+    groot19) has_groot19 ;;
+    ornith9) has_ornith9 ;;
+    swe9)   has_swe9 ;;
+    bonsai27) has_bonsai27 ;;
+    tiel35) has_tiel35 ;;
     ocr)    has_ocr ;;
     voice)  has_voice ;;
   esac
@@ -288,6 +323,11 @@ has_9b()     { in_hf_cache "$PAT_9B" || [[ -d "$DEMO" ]]; }
 has_mellum()  { in_hf_cache "$PAT_MELLUM"; }
 has_minicpm5()        { in_hf_cache_file "MiniCPM5-15B-A2.5B-Q4_K_S.gguf"; }
 has_qwen4()           { in_hf_cache_file "$QWEN4_FILE"; }
+has_groot19()         { in_hf_cache_file "$GROOT19_FILE"; }
+has_ornith9()         { in_hf_cache_file "$ORNITH9_FILE"; }
+has_swe9()            { in_hf_cache_file "$SWE9_FILE"; }
+has_bonsai27()        { in_hf_cache_file "$BONSAI27_FILE"; }
+has_tiel35()          { in_hf_cache_file "$TIEL35_FILE"; }
 has_minicpm5_iq4()    { in_hf_cache_file "$PAT_MINICPM5_IQ4"; }
 has_minicpm5_dspark() { [[ -f "$MINICPM5_DSPARK_FILE" ]]; }
 has_mellum_fast() { in_hf_cache "$PAT_MELLUM_FAST"; }
@@ -333,7 +373,14 @@ mark() {  # $1 = función de comprobación, $2 = tamaño aproximado de descarga
 
 list_installed() {
   echo "Modelos:"
-  if [[ -n "$IS_LINUX" ]]; then echo "  qwen4   $(mark has_qwen4 '32 GB')   $(fmt_tags qwen4) (en pruebas)"; fi
+  if [[ -n "$IS_LINUX" ]]; then
+    echo "  qwen4   $(mark has_qwen4 '32 GB')   $(fmt_tags qwen4) (en pruebas)"
+    echo "  groot19 $(mark has_groot19 '11,7 GB')   $(fmt_tags groot19) (en pruebas)"
+    echo "  ornith9 $(mark has_ornith9 '6,7 GB')   $(fmt_tags ornith9) (en pruebas)"
+    echo "  swe9    $(mark has_swe9 '5,8 GB')   $(fmt_tags swe9) (en pruebas)"
+    echo "  bonsai27 $(mark has_bonsai27 '7,9 GB')   $(fmt_tags bonsai27) (en pruebas)"
+    echo "  tiel35  $(mark has_tiel35 '18,1 GB')   $(fmt_tags tiel35) (en pruebas)"
+  fi
   echo "  minicpm5 $(mark has_minicpm5 '9,1 GB')   $(fmt_tags minicpm5)"
   echo "  ocr     $(mark has_ocr '0,9 GB')   $(fmt_tags ocr)"
   echo "  voice   $(mark has_voice '1,2 GB')   $(fmt_tags voice) · referencia: $VOICE_REF"
@@ -341,6 +388,7 @@ list_installed() {
   # Descartados en ia-bench (9 nov 2026): solo salen si siguen en disco, para borrarlos con ia rm
   local old="" id
   for id in mellum minicpm5-iq4 minicpm5-dspark groot embla mellum-fast ornith inkling bonsai mimo mimo-mtp qwopus ornith-dflash dflash-qwen lfm3-audio qwen3-tts; do
+    if [[ -n "$IS_LINUX" && "$id" == ornith ]]; then continue; fi
     if old_installed "$id"; then old="$old $id"; fi
   done
   if [[ -n "$old" ]]; then
@@ -460,6 +508,11 @@ delete_model() {  # $1 = mimo|9b|ocr
     bonsai|9b|hermes) label="Bonsai 2 9B y el fork de Prism (~/models/Bonsai-demo)"; collect_cache "$PAT_9B"; add_if_exists "$DEMO" ;;
     mellum)        label="Mellum2.1 12B Thinking (retirado el 10 dic 2026)"; collect_cache "$PAT_MELLUM" ;;
     qwen4)         label="Qwen4-35B-A3B (modelo y tabla PLE)"; collect_cache "$PAT_QWEN4" ;;
+    groot19)       label="Groot-19B-A3B Q4_K_M";            collect_cache_files "$GROOT19_FILE" ;;
+    ornith9)       label="Ornith-1.5 9B (modelo y visión)"; collect_cache "$PAT_ORNITH" ;;
+    swe9)          label="SWE-at-Scale-SFT 9B";             collect_cache "$PAT_SWE9" ;;
+    bonsai27)      label="Ternary Bonsai 2.5 27B";          collect_cache "$PAT_BONSAI27" ;;
+    tiel35)        label="Tiel-Coder-35B-A3B";              collect_cache "$PAT_TIEL35" ;;
     minicpm5)      label="MiniCPM5-15B-A2.5B (todas las cuantizaciones y el borrador DSpark)"; collect_cache "$PAT_MINICPM5"; add_if_exists "$MINICPM5_DIR" ;;
     minicpm5-iq4)  label="MiniCPM5 IQ4_XS (descartado; el Q4_K_S se conserva)"; collect_cache_files "$PAT_MINICPM5_IQ4" ;;
     minicpm5-dspark) label="borrador DSpark de MiniCPM5 (descartado)"; add_if_exists "$MINICPM5_DIR" ;;
@@ -476,7 +529,7 @@ delete_model() {  # $1 = mimo|9b|ocr
     voice|voz)     label="Chatterbox (voz; la referencia de ~/models/voices se conserva)"; collect_cache "$PAT_VOICE" ;;
     lfm3-audio)    label="LFM3-Audio 2B (voz descartada)";   collect_cache "$PAT_LFM3A" ;;
     qwen3-tts)     label="Qwen3-TTS 1.7B (voz descartada)";  collect_cache "$PAT_QWEN3TTS" ;;
-    *) echo "Uso: ia rm [minicpm5|qwen4|ocr|voice|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
+    *) echo "Uso: ia rm [minicpm5|qwen4|groot19|ornith9|swe9|bonsai27|tiel35|ocr|voice|mellum|minicpm5-iq4|minicpm5-dspark|groot|embla|mellum-fast|ornith|inkling|bonsai|mimo|mimo-mtp|dflash-qwen|ornith-dflash|qwopus|lfm3-audio|qwen3-tts]"; exit 1 ;;
   esac
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
@@ -617,6 +670,7 @@ serve() {
   banner "$label · caché KV $kv"
   local src=(-hf "$repo")
   if [[ "$repo" == /* ]]; then src=(-m "$repo"); fi   # a local GGUF instead of a Hugging Face repo
+  if [[ "$repo" == *@*.gguf ]]; then src=(-hfr "${repo%%@*}" -hff "${repo#*@}"); fi   # repo@exact-file.gguf
   exec "${SERVER[@]}" "${src[@]}" ${args[@]+"${args[@]}"} ${SPEC[@]+"${SPEC[@]}"} "$@" \
     -c "$CTX" -np 1 --port "$PORT" --jinja --alias local \
     -fa on --cache-type-k "$kv" --cache-type-v "$kv"
@@ -660,6 +714,65 @@ run_qwen4() {
   has_qwen4 || echo "↓ Primera vez: descargando Qwen4-35B-A3B UD-IQ4_XS (~32 GB)…"
   serve "Qwen4 35B-A3B (UD-IQ4_XS)" "$QWEN4_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN4[@]}" \
     -ngl 99 --n-cpu-moe "${IA_CPU_MOE:-36}" -b 2048 -ub 2048
+}
+
+# Shared by the voxel round: Linux only, 32K, thinking budget 4096, no vision unless asked.
+linux_only() {
+  if [[ -z "$IS_LINUX" ]]; then
+    echo "«ia $1» está pensado para voxel (RTX 4060); en este Mac no cabe o va demasiado lento."; exit 1
+  fi
+}
+
+run_groot19() {
+  # Groot-19B-A3B (GrootTeam, Apache 2.0): qwen35moe, 19B with 3B active and an MTP head. Perfect in
+  # ia-bench on the Mac (30 nov) but at 8,3 tok/s through an SSD expert engine; here with stock
+  # llama.cpp, the shared layers and some experts on the GPU and the rest of the experts in RAM.
+  CUR_ID=groot19; linux_only groot19
+  local mode="${1:-${IA_SPEC:-mtp}}"; [[ "$mode" == base ]] && mode=none
+  IA_THINK="${IA_THINK:-4096}"; IA_NOVISION=1; IA_CTX="${IA_CTX:-32768}"
+  has_groot19 || echo "↓ Primera vez: descargando Groot-19B-A3B Q4_K_M (~11,7 GB)…"
+  serve "Groot 19B-A3B (Q4_K_M)" "$GROOT19_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN4[@]}" \
+    -ngl 99 --n-cpu-moe "${IA_CPU_MOE:-28}" -b 2048 -ub 2048
+}
+
+run_ornith9() {
+  # Ornith-1.5-9B (MIT): dense qwen35 with MTP and vision. Code 7/7 and documents 100 on the Mac (23
+  # nov), dropped only for speed (~15 tok/s); here it fits whole on the GPU. Vision stays on with MTP.
+  CUR_ID=ornith9; linux_only ornith9
+  local mode="${1:-${IA_SPEC:-mtp}}"; [[ "$mode" == base ]] && mode=none
+  IA_THINK="${IA_THINK:-4096}"; IA_VISION=1; IA_CTX="${IA_CTX:-32768}"
+  has_ornith9 || echo "↓ Primera vez: descargando Ornith-1.5 9B Q4_K_M con visión (~6,7 GB)…"
+  serve "Ornith-1.5 9B (Q4_K_M)" "$ORNITH9_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN35[@]}" -ngl 99
+}
+
+run_swe9() {
+  # SWE-at-Scale-SFT: Qwen3.5-9B fully fine-tuned on 2.723 successful repair trajectories; SWE-bench
+  # Verified 57 % vs 43,2 % for the base model (its card). No MTP head in bartowski's GGUF.
+  CUR_ID=swe9; linux_only swe9
+  IA_THINK="${IA_THINK:-4096}"; IA_NOVISION=1; IA_CTX="${IA_CTX:-32768}"
+  has_swe9 || echo "↓ Primera vez: descargando SWE-at-Scale-SFT Q4_K_M (~5,8 GB)…"
+  serve "SWE-at-Scale 9B (Q4_K_M)" "$SWE9_REPO" none "" "" "${SAMPLING_QWEN35[@]}" -ngl 99
+}
+
+run_bonsai27() {
+  # Ternary Bonsai 2.5 27B (Prism ML, Apache 2.0): Qwen3.8-27B in ternary weights. The Q2_0 packing
+  # runs on upstream llama.cpp (PTQ1_0, smaller, is still under review). 7,9 GB does not fit whole in
+  # 8 GB with the context, so llama.cpp's automatic fit puts the last layers on the CPU.
+  CUR_ID=bonsai27; linux_only bonsai27
+  local mode="${1:-${IA_SPEC:-mtp}}"; [[ "$mode" == base ]] && mode=none
+  IA_THINK="${IA_THINK:-4096}"; IA_NOVISION=1; IA_CTX="${IA_CTX:-32768}"
+  has_bonsai27 || echo "↓ Primera vez: descargando Ternary Bonsai 2.5 27B Q2_0 con MTP (~7,9 GB)…"
+  serve "Bonsai 2.5 27B (Q2_0)" "$BONSAI27_REPO" "$mode" "" "mtp" "${SAMPLING_QWEN4[@]}"
+}
+
+run_tiel35() {
+  # Tiel-Coder-35B-A3B (MIT): Ornith-1.5-35B-A3B requantized by Unsloth, a coding MoE like Qwen4 but
+  # without the PLE table. Same layout as qwen4: shared layers on the GPU, experts of most layers in RAM.
+  CUR_ID=tiel35; linux_only tiel35
+  IA_THINK="${IA_THINK:-4096}"; IA_NOVISION=1; IA_CTX="${IA_CTX:-32768}"
+  has_tiel35 || echo "↓ Primera vez: descargando Tiel-Coder-35B-A3B UD-IQ4_XS (~18,1 GB)…"
+  serve "Tiel-Coder 35B-A3B (UD-IQ4_XS)" "$TIEL35_REPO" none "" "" "${SAMPLING_QWEN4[@]}" \
+    -ngl 99 --n-cpu-moe "${IA_CPU_MOE:-34}" -b 2048 -ub 2048
 }
 
 update_llama() {
@@ -849,6 +962,11 @@ menu() {
 case "${1:-}" in
   minicpm5|minicpm) run_minicpm5 "${2:-}" ;;
   qwen4|qwen)    run_qwen4 "${2:-}" ;;
+  groot19)       run_groot19 "${2:-}" ;;
+  ornith9)       run_ornith9 "${2:-}" ;;
+  swe9)          run_swe9 ;;
+  bonsai27)      run_bonsai27 "${2:-}" ;;
+  tiel35)        run_tiel35 ;;
   update)        update_llama ;;
   nanbeige)      echo "Nanbeige4.3-3B se descartó el 10 dic 2026 (lento y código 48 sobre 100); usa «ia minicpm5»."; exit 1 ;;
   mellum)        echo "Mellum se retiró el 10 dic 2026; usa «ia minicpm5». Para borrarlo del disco: ia rm mellum"; exit 1 ;;
@@ -865,5 +983,5 @@ case "${1:-}" in
   rm)            delete_model "${2:-}" ;;
   stop)          stop_all; echo "Listo." ;;
   "")            menu ;;
-  *)             echo "Uso: ia [minicpm5|qwen4 [base]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
+  *)             echo "Uso: ia [minicpm5|qwen4|groot19|ornith9|swe9|bonsai27|tiel35 [base]|ocr|voice [stop|list]|say [-v voz] \"texto\"|tags [tag]|list|rm <modelo>|stop]"; exit 1 ;;
 esac

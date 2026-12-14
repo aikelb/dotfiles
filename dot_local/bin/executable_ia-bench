@@ -66,7 +66,8 @@ BASE = "http://127.0.0.1:%d" % PORT
 IA = os.environ.get("IA_BIN") or shutil.which("ia") or os.path.join(HOME, ".local", "bin", "ia")
 
 # Each entry: name in the results, description, `ia` arguments, tests,
-# extra environment, base model for «×base» (or None), id in `ia list`, default run.
+# extra environment, base model for «×base» (or None), id in `ia list`, default run,
+# and "linux": True for the models that only run on voxel (skipped on the Mac).
 MODELOS = [
     # Main model since 10 dec 2026 (OpenBMB, Apache 2.0), replacing Mellum2.1;
     # IQ4_XS and DSpark discarded 5 dec 2026
@@ -75,11 +76,23 @@ MODELOS = [
     # Nanbeige4.3-3B and its DFlash2 draft: discarded 10 dec 2026 (14 tok/s, code 48/100)
     # Only on voxel (RTX 4060 + 31 GB RAM), in testing since 13 dec 2026; MTP on by default
     {"nombre": "qwen4", "descripcion": "Qwen4 35B-A3B UD-IQ4_XS con MTP (pensar ≤ 4096)",
-     "ia": ["qwen4"], "pruebas": ["texto"], "lista": "qwen4"},
+     "ia": ["qwen4"], "pruebas": ["texto"], "lista": "qwen4", "linux": True},
+    # Voxel round of 14 dec 2026 (Linux only)
+    {"nombre": "groot19", "descripcion": "Groot 19B-A3B Q4_K_M con MTP (pensar ≤ 4096)",
+     "ia": ["groot19"], "pruebas": ["texto"], "lista": "groot19", "linux": True},
+    {"nombre": "ornith9", "descripcion": "Ornith-1.5 9B Q4_K_M con MTP y visión (pensar ≤ 4096)",
+     "ia": ["ornith9"], "pruebas": ["doc", "texto"], "lista": "ornith9", "linux": True},
+    {"nombre": "swe9", "descripcion": "SWE-at-Scale-SFT 9B Q4_K_M (pensar ≤ 4096)",
+     "ia": ["swe9"], "pruebas": ["texto"], "lista": "swe9", "linux": True},
+    {"nombre": "bonsai27", "descripcion": "Ternary Bonsai 2.5 27B Q2_0 con MTP (pensar ≤ 4096)",
+     "ia": ["bonsai27"], "pruebas": ["texto"], "lista": "bonsai27", "linux": True},
+    {"nombre": "tiel35", "descripcion": "Tiel-Coder 35B-A3B UD-IQ4_XS (pensar ≤ 4096)",
+     "ia": ["tiel35"], "pruebas": ["texto"], "lista": "tiel35", "linux": True},
     {"nombre": "ocr", "descripcion": "Xiaomi-OCR-0 (0,8B)",
      "ia": ["ocr"], "pruebas": ["doc"], "lista": "ocr", "defecto": True},
 ]
-TAMANOS = {"minicpm5": 9.1, "qwen4": 32.0, "ocr": 0.9}  # GB to download, by `ia list` id
+TAMANOS = {"minicpm5": 9.1, "qwen4": 32.0, "groot19": 11.7, "ornith9": 6.7, "swe9": 5.8,
+           "bonsai27": 7.9, "tiel35": 18.1, "ocr": 0.9}  # GB to download, by `ia list` id
 
 # Server processes that `ia` can start (pgrep/pkill -f take an extended regex)
 PATRON_SERVIDOR = os.environ.get("IA_BENCH_PATRON", "llama-server|llama serve")
@@ -614,6 +627,14 @@ def main():
         sys.exit("✗ No conozco: %s. Opciones: %s" % (", ".join(desconocidos), " ".join(nombres)))
     elegidos = [m for m in MODELOS if (m["nombre"] in args) if args] or \
                [m for m in MODELOS if not args and m.get("defecto")]
+    # Models marked "linux" only run on voxel (RTX 4060 + 31 GB RAM): never download them on the Mac
+    if not sys.platform.startswith("linux"):
+        fuera = [m["nombre"] for m in elegidos if m.get("linux")]
+        if fuera:
+            log("⚠️  Solo para voxel, me los salto en este equipo: %s" % ", ".join(fuera))
+        elegidos = [m for m in elegidos if not m.get("linux")]
+        if not elegidos:
+            sys.exit("✗ Nada que probar en este equipo.")
 
     salida = os.path.join(results_root(), datetime.datetime.now().strftime("%Y-%m-%d_%H%M"))
     os.makedirs(salida, exist_ok=True)
