@@ -160,9 +160,11 @@ model_info() {
       M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
       M_CTX=131072   # qwen35 hybrid: only the full-attention layers keep a KV cache, cheap at 128K
       M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
-      # At 128K with MTP the compute buffers did not fit (15 dec 2026): the vision encoder (~0,9 GB)
-      # goes to the CPU; images are slower, text is not affected.
-      M_ARGS=(-ngl "${IA_NGL:-99}" --no-mmproj-offload) ;;
+      # At 128K with MTP the compute buffers did not fit (15 dec 2026). Most of each one is the
+      # logits of a micro-batch (ub × 248K vocabulary × 4 bytes, ~0,5 GB at the default 512), once
+      # for the model and once for MTP: -ub 256 halves them. The vision encoder (~0,9 GB) goes to
+      # the CPU too; images are slower, text is not affected.
+      M_ARGS=(-ngl "${IA_NGL:-99}" -ub 256 --no-mmproj-offload) ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
