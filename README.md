@@ -30,7 +30,7 @@ OpenCode is not in the package lists. Install it with its official script, which
 curl -fsSL https://opencode.ai/v2/install | bash
 ```
 
-Local models (`ia`) run only on voxel, the Omarchy PC with an RTX 4060; on any other machine `ia` forwards the command to voxel over SSH (`ia say` plays the audio locally). voxel needs llama.cpp built from source with CUDA in `~/llama.cpp` (`89` is the RTX 40 series architecture):
+Local models (`ia`) run only on voxel, the Omarchy PC with an RTX 4060: Groot 19B is the text model, with separate OCR and voice models. On machines without a local llama-server, `ia` forwards commands to voxel over SSH (`ia say` plays the audio locally). voxel needs llama.cpp built from source with CUDA in `~/llama.cpp` (`89` is the RTX 40 series architecture):
 
 ```sh
 omarchy pkg add cuda cmake git base-devel
@@ -42,6 +42,8 @@ cmake --build ~/llama.cpp/build --config Release -j 6
 The model is served by the user unit `ia-server` (port 8080, API key in `~/.config/ia/api-key`, ufw open only to the VPN): `systemctl --user enable --now ia-server` and `loginctl enable-linger` once. The other machines get the key from gopass (`ops/voxel/ia-api-key`) and use it from OpenCode as `voxel/local`.
 
 `ia update` pulls and rebuilds it. After a system update that changes the NVIDIA driver, reboot before using the GPU.
+
+`ia monitor` (alias `ia top`) shows live model and voice status, resource usage, and text-server requests and token throughput on voxel. Use `ia monitor --once` for a single snapshot.
 
 ## What's here
 

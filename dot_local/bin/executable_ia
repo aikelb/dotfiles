@@ -10,16 +10,15 @@
 #
 # Uso:
 #   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
-#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s a 32K
-#   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s a 64K
-#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s (64K: no para OpenCode)
+#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~53 tok/s a 128K
 #   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
 #   ia <modelo> base    → sin decodificación especulativa (MTP)
 #   ia stop             → parar el modelo y la voz
 #   ia start            → volver a arrancar el último modelo (tras ia stop o ia-bench)
 #   ia logs             → seguir el log del servidor
+#   ia monitor          → uso en vivo de voxel (alias: ia top; --once: una sola lectura)
 #   ia list             → modelos, si están descargados y qué más ocupa la caché
-#   ia tags [etiqueta]  → qué modelo usar para cada cosa (code agent chat vision docs ocr voice)
+#   ia tags [etiqueta]  → qué modelo usar para cada cosa (code agent chat docs ocr voice)
 #   ia rm <modelo>      → borrar un modelo descargado (pide confirmación)
 #   ia clean            → borrar de la caché lo que no es de ningún modelo de esta lista
 #   ia update           → actualizar y recompilar llama.cpp (~/llama.cpp) y rearrancar
@@ -30,11 +29,11 @@
 #                         (prueba 262144 196608 131072 98304 65536 32768 de mayor a menor; no cambia nada)
 #
 # Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
-#   IA_CTX=65536        → contexto (128K en groot19 y minicpm5, 64K en ornith9, 16K en ocr)
+#   IA_CTX=65536        → contexto (128K en groot19, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
-#   IA_KV=q4_0          → caché KV más pequeña (q8_0; q4_0 en ornith9)
+#   IA_KV=q4_0          → caché KV más pequeña (q8_0 por defecto)
 #   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (32; súbelo si falta VRAM)
-#   IA_NGL=30           → capas de Ornith en la gráfica (todas; bájalo si falta VRAM)
+#   IA_NGL=30           → capas en la gráfica (99 en groot19; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
 #   IA_UB=256           → tamaño de los bloques al leer el prompt (el del modelo; menos = menos VRAM)
 #   IA_ARGS="--foo 1"   → argumentos extra para llama-server, para probar configuraciones
@@ -57,8 +56,8 @@ HF_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
 VOICES="$HOME/models/voices"
 VOICE_REF="${IA_VOICE_REF:-$VOICES/ibai.wav}"
 SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_NGL IA_SPEC_N IA_UB IA_ARGS"
-MODEL_IDS="groot19 minicpm5 ornith9 ocr"
-ALL_TAGS="code agent chat vision docs ocr voice"
+MODEL_IDS="groot19 ocr"
+ALL_TAGS="code agent chat docs ocr voice"
 
 # ---------- client: everything runs on voxel ----------
 
@@ -149,24 +148,7 @@ model_info() {
       # are loaded, not mmapped (llama.cpp's own advice with tensor overrides). At 128K the main
       # context fits with 28 layers in RAM, but the MTP context (its own KV and compute buffer, ~1 GB)
       # did not (15 dec 2026): 32. llama.cpp's fit does not count the MTP context, hence the fixed value.
-      M_ARGS=(-ngl 99 --n-cpu-moe "${IA_CPU_MOE:-32}" -b 2048 -ub 2048 --load-mode none) ;;
-    minicpm5)  # OpenBMB MoE 15B/2.5B active, 524K context. Main model on the Mac 10-14 dec 2026; suite 91
-      M_LABEL="MiniCPM5 15B-A2.5B Q4_K_S"; M_DESC="MiniCPM5 15B · MoE 2,5B activos, 128K, buen español"
-      M_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"; M_FILE="MiniCPM5-15B-A2.5B-Q4_K_S.gguf"
-      M_SIZE="9,1 GB"; M_TAGS="code agent chat"; M_CTX=131072
-      M_SAMPLING=(--temp 1.0 --top-p 0.95 --min-p 0)
-      # 9,1 GB does not fit in 8 GB: no -ngl, so llama.cpp's fit decides what goes to RAM for this
-      # context (it works without a draft model). -ub 2048 for prompt speed, as in Groot.
-      M_ARGS=(-b 2048 -ub 2048 --load-mode none) ;;
-    ornith9)  # Ornith-1.5-9B, dense qwen35 with MTP and vision, whole on the GPU; suite 96
-      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 64K"
-      M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
-      M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
-      # The fast one with vision, not the OpenCode model. ia probe (15 dec 2026): with the KV cache
-      # in q8_0 it did not reach 64K; in q4_0 it fits up to 64K with MTP and 96K without, never 128K.
-      M_CTX=65536; M_KV=q4_0
-      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
-      M_ARGS=(-ngl "${IA_NGL:-99}") ;;
+      M_ARGS=(-ngl "${IA_NGL:-99}" --n-cpu-moe "${IA_CPU_MOE:-32}" -b 2048 -ub 2048 --load-mode none) ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
@@ -197,7 +179,7 @@ tags_line() { local t out=""; for t in $1; do out="$out #$t"; done; echo "${out#
 tag_desc() {
   case "$1" in
     code) echo "programar con agentes (OpenCode)" ;; agent) echo "agentes y herramientas" ;;
-    chat) echo "conversar y redactar" ;;              vision) echo "entender imágenes" ;;
+    chat) echo "conversar y redactar" ;;
     docs) echo "leer documentos y extraer datos" ;;   ocr) echo "documentos a texto, muy rápido" ;;
     voice) echo "leer textos en voz alta" ;;
   esac
@@ -208,7 +190,6 @@ norm_tag() {  # also the Spanish names
     code|codigo|código|programar) echo code ;;
     agent|agente|agentes|tools|herramientas) echo agent ;;
     chat|redactar|escribir) echo chat ;;
-    vision|visión|imagen|imágenes|imagenes) echo vision ;;
     docs|doc|documentos) echo docs ;;
     ocr|transcribir) echo ocr ;;
     voice|voz|tts|say|leer) echo voice ;;
@@ -237,8 +218,8 @@ save_state() {  # $1 = model, $2 = mode; plus the IA_* settings given on this ca
   } > "$ENV_FILE"
 }
 
-up() {  # $1 = port: answers /health and lists its models (no key needed for /health)
-  curl -sf "http://127.0.0.1:$1/health" >/dev/null 2>&1
+up() {  # $1 = port, then optional curl flags; /health needs no key
+  curl -sf "${@:2}" "http://127.0.0.1:$1/health" >/dev/null 2>&1
 }
 
 unit_state() { systemctl --user is-active "$1" 2>/dev/null || true; }
@@ -262,13 +243,13 @@ spec_mode() {  # $1 = requested mode (empty: the model's default) → none|mtp
     "") echo "$M_SPEC" ;;
     base|none) echo none ;;
     mtp) [[ "$M_SPEC" == mtp ]] || { echo "✗ $M_ID no trae cabeza MTP" >&2; exit 1; }; echo mtp ;;
-    *) echo "✗ Modo «$1» desconocido (base o mtp)" >&2; exit 1 ;;
+    *) echo "✗ Modo «${1}» desconocido (base o mtp)" >&2; exit 1 ;;
   esac
 }
 
 serve() {  # serve [model [mode]]: exec llama-server in the foreground
   local id="${1:-${IA_MODEL:-groot19}}" mode host="${IA_HOST:-127.0.0.1}" kv args=()
-  model_info "$id" || { echo "✗ No conozco el modelo «$id». Opciones: $MODEL_IDS voice"; exit 1; }
+  model_info "$id" || { echo "✗ No conozco el modelo «${id}». Opciones: $MODEL_IDS voice"; exit 1; }
   kv="${IA_KV:-$M_KV}"
   mode="$(spec_mode "${2:-${IA_SPEC:-}}")"
   [[ "$id" == voice ]] && { serve_voice; return; }
@@ -299,15 +280,15 @@ serve() {  # serve [model [mode]]: exec llama-server in the foreground
 
   echo "=== $M_LABEL · $(tags_line "$M_TAGS") ==="
   echo "   contexto $ctx · pensar ≤ ${think:-no} · caché KV $kv · ${mode/none/sin MTP} · escucha en $host:$PORT"
-  installed "$id" || { echo "   ↓ Primera vez: descargando ~$M_SIZE…"; watch_download "$id" & }
+  installed "$id" || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; watch_download "$id" & }
   # shellcheck disable=SC2086
   exec "$SERVER" "${src[@]}" ${args[@]+"${args[@]}"} ${M_SAMPLING[@]+"${M_SAMPLING[@]}"} \
-    ${M_ARGS[@]+"${M_ARGS[@]}"} ${extra[@]+"${extra[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local \
+    ${M_ARGS[@]+"${M_ARGS[@]}"} ${extra[@]+"${extra[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local --metrics \
     -fa on --cache-type-k "$kv" --cache-type-v "$kv"
 }
 
 serve_voice() {  # Chatterbox on its own port, local only (ia say reaches it through ssh)
-  installed voice || { echo "   ↓ Primera vez: descargando ~$M_SIZE…"; watch_download voice & }
+  installed voice || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; watch_download voice & }
   exec "$SERVER" -hf "$M_REPO" --host 127.0.0.1 --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
 }
 
@@ -373,7 +354,7 @@ restart_saved() {  # ia start
 stray_servers() {  # foreground servers on the text port (ia serve, ia-bench) would block the service
   local pids; pids="$(server_pids "$PORT")"
   [[ -z "$pids" || "$(unit_state ia-server)" == active ]] && return 0
-  echo "→ Parando un servidor en primer plano que ocupaba el puerto $PORT…"
+  echo "→ Parando un servidor en primer plano que ocupaba el puerto ${PORT}…"
   # shellcheck disable=SC2086
   kill $pids 2>/dev/null || true
   sleep 2
@@ -400,6 +381,183 @@ status() {
   echo "   GPU: $(gpu) · Swap: $(free -h | awk '/^Swap/ {print $3 " de " $2}')"
   echo
   sed -n '/^# Uso:/,/^# Variables/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+# ---------- voxel: monitor ----------
+
+monitor_get() {  # endpoint, then curl options; keep the key off the command line
+  local url="http://127.0.0.1:$PORT/$1" key=""
+  shift
+  if [[ -r "$KEY_FILE" ]]; then key="$(< "$KEY_FILE")" || key=""; fi
+  if [[ -n "$key" ]]; then
+    curl -q -s --max-time 1 "$@" -H @- "$url" <<< "Authorization: Bearer $key"
+  else
+    curl -q -s --max-time 1 "$@" "$url"
+  fi
+}
+
+monitor_uptime() {  # $1 = ActiveEnterTimestamp in UTC
+  local start now minutes
+  if [[ -n "$1" ]] && start="$(date -ud "$1" +%s 2>/dev/null)" \
+      && now="$(date +%s)" && (( now >= start )); then
+    minutes=$(( (now - start) / 60 ))
+    printf '%dh %02dm' "$((minutes / 60))" "$((minutes % 60))"
+  else
+    printf '–'
+  fi
+}
+
+monitor_host() {
+  local gpu ram load="" cores disk cache="$HF_CACHE"
+  gpu="$(nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw \
+    --format=csv,noheader,nounits 2>/dev/null | awk -F ', *' 'NR == 1 {
+      printf "VRAM %s/%s MiB · uso %s%%", $1, $2, $3
+      if ($4 ~ /^[0-9]/) printf " · %.0f °C", $4
+      if ($5 ~ /^[0-9]/) printf " · %.1f W", $5
+    }')" || gpu=""
+  if [[ -r /proc/loadavg ]]; then read -r load _ < /proc/loadavg || load=""; fi
+  cores="$(nproc 2>/dev/null)" || cores=""
+  ram="$(free -m 2>/dev/null | awk '
+    $1 == "Mem:" {ram = $3 "/" $2}
+    $1 == "Swap:" {swap = $3 "/" $2}
+    END {
+      if (ram != "") printf "RAM %s MiB", ram; else printf "RAM ?"
+      if (swap != "") printf " · Swap %s MiB", swap; else printf " · Swap ?"
+    }')" || ram=""
+  [[ -d "$cache" ]] || cache="$HOME"
+  disk="$(df -hP -- "$cache" 2>/dev/null | awk 'NR == 2 {print $4}')" || disk=""
+  printf 'GPU: %s\nCPU: carga %s (1 min) · %s CPU\n%s\nDisco (caché): %s libre\n' \
+    "${gpu:-?}" "${load:-?}" "${cores:-?}" "${ram:-RAM ? · Swap ?}" "${disk:-?}"
+}
+
+monitor_context() {
+  monitor_get slots -f | awk '
+    function field(json, key, value, pattern, result) {
+      pattern = "\"" key "\"[[:space:]]*:[[:space:]]*"
+      if (!match(json, pattern "(" value ")")) return ""
+      result = substr(json, RSTART, RLENGTH)
+      sub(pattern, "", result)
+      return result
+    }
+    {json = json $0 " "}
+    END {
+      count = "[0-9]+"
+      total = field(json, "n_ctx", count)
+      if (total == "") {print "?"; exit}
+      if (field(json, "is_processing", "true|false") != "true") {
+        print "–/" total; exit
+      }
+      prompt = field(json, "n_prompt_tokens", count)
+      cached = field(json, "n_prompt_tokens_cache", count)
+      if (match(json, /"next_token"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{[^}]*\}/))
+        decoded = field(substr(json, RSTART, RLENGTH), "n_decoded", count)
+      used = (prompt == "" ? "?" : prompt + decoded)
+      printf "%s/%s tokens", used, total
+      if (cached != "") printf " (%s en caché)", cached
+      print ""
+    }'
+}
+
+monitor_metrics() {  # body on stdin; emit one sample with fixed field positions
+  awk '
+    $1 ~ /^llamacpp:/ {sub(/^llamacpp:/, "", $1); metric[$1] = $2}
+    END {
+      print get("requests_processing"), get("requests_deferred"),
+        get("prompt_tokens_total"), get("prompt_tokens_cached_total"), get("tokens_predicted_total"),
+        get("prompt_seconds_total"), get("tokens_predicted_seconds_total"),
+        get("prompt_tokens_seconds"), get("predicted_tokens_seconds"),
+        get("spec_decode_num_draft_tokens_total"), get("spec_decode_num_accepted_tokens_total")
+    }
+    function get(key) {return (key in metric ? metric[key] : "–")}'
+}
+
+monitor_rate() {  # current tokens/seconds, previous tokens/seconds, previous rate
+  awk -v tokens="$1" -v seconds="$2" -v old_tokens="$3" -v old_seconds="$4" -v last="$5" '
+    BEGIN {
+      if (tokens == "–" || seconds == "–" || old_tokens == "–" || old_seconds == "–" ||
+          tokens + 0 < old_tokens + 0 || seconds + 0 < old_seconds + 0) print "–"
+      else if (tokens + 0 > old_tokens + 0 && seconds + 0 > old_seconds + 0)
+        printf "%.1f\n", (tokens - old_tokens) / (seconds - old_seconds)
+      else print last
+    }'
+}
+
+monitor() {
+  local once="${1:-}" redraw="" unit state voice entered previous_entered="" health frame
+  local response code context processing waiting prompt cached generated prompt_s gen_s prompt_avg gen_avg draft accepted
+  local prev_prompt="" prev_generated="" prev_prompt_s="" prev_gen_s="" prompt_rate="–" gen_rate="–" speed acceptance
+  local -x LC_ALL=C
+  if (( $# > 1 )) || [[ -n "$once" && "$once" != --once ]]; then
+    echo "Uso: ia monitor [--once]" >&2
+    return 1
+  fi
+  if [[ "$once" != --once && -t 1 ]]; then
+    redraw=1
+    trap 'printf "\033[?25h"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    printf '\033[?25l\033[H\033[2J'
+  fi
+  while true; do
+    current || true
+    model_info "$CUR_MODEL" || M_LABEL="$CUR_MODEL"
+    unit="$(unit_state ia-server)"
+    state="parado"; health=""
+    if up "$PORT" --max-time 1; then
+      state="en marcha"; health=1
+    elif [[ "$unit" == active ]]; then
+      state="cargando"
+    fi
+    entered=""
+    if [[ "$unit" == active ]]; then
+      entered="$(TZ=UTC0 systemctl --user show ia-server -p ActiveEnterTimestamp --value 2>/dev/null)" || entered=""
+    fi
+    if [[ -n "$entered" && "$entered" != "$previous_entered" ]]; then
+      prev_prompt=""; prompt_rate="–"; gen_rate="–"
+      previous_entered="$entered"
+    fi
+
+    frame="$(
+      printf 'voxel · uso en vivo\nModelo: %s · %s · %s\n' "$M_LABEL" "$state" "$(monitor_uptime "$entered")"
+      monitor_host
+    )"
+    frame+=$'\n\n'"Servidor ($PORT):"
+    if [[ -z "$health" ]] || ! response="$(monitor_get metrics -w $'\n%{http_code}')"; then
+      frame+=" servidor no responde"
+    else
+      code="${response##*$'\n'}"
+      case "$code" in
+        501|404) frame+=" sin métricas (--metrics)" ;;
+        200)
+          read -r processing waiting prompt cached generated prompt_s gen_s prompt_avg gen_avg draft accepted \
+            <<< "$(monitor_metrics <<< "${response%$'\n'*}")"
+          frame+=" $processing en curso · $waiting en espera"
+          if [[ -z "$prev_prompt" ]]; then
+            speed="Promedios: lectura $prompt_avg · generación $gen_avg tok/s"
+          else
+            prompt_rate="$(monitor_rate "$prompt" "$prompt_s" "$prev_prompt" "$prev_prompt_s" "$prompt_rate")"
+            gen_rate="$(monitor_rate "$generated" "$gen_s" "$prev_generated" "$prev_gen_s" "$gen_rate")"
+            speed="Última actividad: lectura $prompt_rate · generación $gen_rate tok/s"
+          fi
+          prev_prompt="$prompt"; prev_prompt_s="$prompt_s"
+          prev_generated="$generated"; prev_gen_s="$gen_s"
+          frame+=$'\n'"$speed"$'\n'"Tokens: $prompt procesados · $cached en caché · $generated generados"
+          acceptance="$(awk -v draft="$draft" -v accepted="$accepted" \
+            'BEGIN {if (draft + 0 > 0 && accepted != "–") printf "%.1f%%", 100 * accepted / draft}')"
+          [[ -z "$acceptance" ]] || frame+=$'\n'"Aceptación MTP: $acceptance"
+          ;;
+        *) frame+=" métricas no disponibles (HTTP $code)" ;;
+      esac
+      context="$(monitor_context)" || context="?"
+      frame+=$'\n'"Contexto: $context"
+    fi
+    voice="$(up "$VOICE_PORT" --max-time 1 && echo en marcha || echo parada)"
+    frame+=$'\n\n'"Voz ($VOICE_PORT): $voice"
+    if [[ -n "$redraw" ]]; then printf '\033[H%s\n\033[J' "$frame"; else printf '%s\n' "$frame"; fi
+    [[ "$once" != --once ]] || return 0
+    sleep 2
+  done
 }
 
 # ---------- voxel: list, tags, rm, clean ----------
@@ -505,7 +663,7 @@ resolve_voice() {  # a name in ~/models/voices or a path
   for ext in wav mp3 flac m4a; do
     if [[ -f "$VOICES/$1.$ext" ]]; then echo "$VOICES/$1.$ext"; return 0; fi
   done
-  echo "✗ No encuentro la voz «$1». Mira: ia voice list" >&2
+  echo "✗ No encuentro la voz «${1}». Mira: ia voice list" >&2
   return 1
 }
 
@@ -584,15 +742,14 @@ probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with eac
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 case "$cmd" in   # short names, also «ia groot 19»
-  groot|ornith) if [[ "${1:-}" =~ ^[0-9]+$ ]]; then cmd="$cmd$1"; shift; else cmd="${cmd}$([[ $cmd == groot ]] && echo 19 || echo 9)"; fi ;;
-  minicpm|mini) cmd=minicpm5 ;;
+  groot) if [[ "${1:-}" =~ ^[0-9]+$ ]]; then cmd="$cmd$1"; shift; else cmd=groot19; fi ;;
 esac
 case "$cmd" in
   "")                 status ;;
-  groot19|minicpm5|ornith9|ocr) start_model "$cmd" "${1:-}" ;;
   start)              restart_saved ;;
   stop)               stop_all ;;
   logs|log)           journalctl --user -u ia-server -f -o cat ;;
+  monitor|top)        monitor "$@" ;;
   list|ls)            list_models ;;
   tags|tag)           t=""; if [[ -n "${1:-}" ]]; then t="$(norm_tag "$1")"; [[ -n "$t" ]] || { echo "Etiquetas: $ALL_TAGS"; exit 1; }; fi; show_tags "$t" ;;
   rm)                 remove_model "${1:-}" ;;
@@ -603,5 +760,8 @@ case "$cmd" in
   voice|voz)          case "${1:-start}" in start) voice_start; echo "Voz en marcha (puerto $VOICE_PORT)." ;; stop) systemctl --user stop ia-voice; echo "Voz parada." ;; list) list_voices ;; *) echo "Uso: ia voice [stop|list]"; exit 1 ;; esac ;;
   tts)                tts "$@" ;;
   say)                say_here "$@" ;;
-  *)                  echo "No conozco «$cmd». Modelos: $MODEL_IDS · ia sin nada para la ayuda."; exit 1 ;;
+  *)                  case " $MODEL_IDS " in
+                        *" $cmd "*) start_model "$cmd" "${1:-}" ;;
+                        *) echo "No conozco «${cmd}». Modelos: $MODEL_IDS · ia sin nada para la ayuda."; exit 1 ;;
+                      esac ;;
 esac
