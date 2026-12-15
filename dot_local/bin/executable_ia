@@ -12,9 +12,9 @@
 #   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
 #   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s a 32K
 #   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s a 64K
-#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas (~81 tok/s con MTP a 32K)
+#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s (solo 32K: no para OpenCode)
 #   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
-#   ia <modelo> base    → sin decodificación especulativa (MTP); ia ornith9 mtp → con ella
+#   ia <modelo> base    → sin decodificación especulativa (MTP)
 #   ia stop             → parar el modelo y la voz
 #   ia start            → volver a arrancar el último modelo (tras ia stop o ia-bench)
 #   ia logs             → seguir el log del servidor
@@ -26,14 +26,18 @@
 #   ia voice [stop|list]→ arrancar o parar la voz (Chatterbox), o ver las voces de referencia
 #   ia say [-v voz] "texto" → leer un texto en voz alta (también: pbpaste | ia say)
 #   ia serve [modelo]   → servidor en primer plano (lo usan el servicio e ia-bench)
+#   ia probe <modelo> [contextos…] → el mayor contexto que cabe en la gráfica con los ajustes de ahora
+#                         (prueba 262144 196608 131072 98304 65536 32768 de mayor a menor; no cambia nada)
 #
 # Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
-#   IA_CTX=65536        → contexto (por defecto 128K en los de texto, 16K en ocr)
+#   IA_CTX=65536        → contexto (128K en groot19 y minicpm5, 32K en ornith9, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
 #   IA_KV=q4_0          → caché KV más pequeña (q8_0)
 #   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (32; súbelo si falta VRAM)
 #   IA_NGL=30           → capas de Ornith en la gráfica (todas; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
+#   IA_UB=256           → tamaño de los bloques al leer el prompt (el del modelo; menos = menos VRAM)
+#   IA_ARGS="--foo 1"   → argumentos extra para llama-server, para probar configuraciones
 # Otras: IA_REMOTE (equipo al que reenviar, voxel), IA_PORT (8080), IA_HOST (lo pone el servicio:
 # fuera de 127.0.0.1 exige clave), IA_KEY_FILE, IA_VOICE_PORT (8090), IA_VOICE_REF.
 #
@@ -52,7 +56,7 @@ KEY_FILE="${IA_KEY_FILE:-$CONF/api-key}"
 HF_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
 VOICES="$HOME/models/voices"
 VOICE_REF="${IA_VOICE_REF:-$VOICES/ibai.wav}"
-SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_NGL IA_SPEC_N"
+SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_NGL IA_SPEC_N IA_UB IA_ARGS"
 MODEL_IDS="groot19 minicpm5 ornith9 ocr"
 ALL_TAGS="code agent chat vision docs ocr voice"
 
@@ -132,7 +136,7 @@ fi
 
 # model_info ID → M_* for that model. Licenses: all Apache 2.0 or MIT.
 model_info() {
-  M_ID="$1"; M_FILE=""; M_CTX=32768; M_THINK=4096; M_SPEC=none; M_SPEC_DEFAULT=""; M_VISION=""; M_NOTE=""
+  M_ID="$1"; M_FILE=""; M_CTX=32768; M_THINK=4096; M_SPEC=none; M_VISION=""; M_NOTE=""
   M_SAMPLING=(); M_ARGS=()
   case "$1" in
     groot19)  # GrootTeam, qwen35moe 19B/3B active + MTP head. ia-bench v2 (14 dec 2026): suite 100
@@ -155,17 +159,13 @@ model_info() {
       # context (it works without a draft model). -ub 2048 for prompt speed, as in Groot.
       M_ARGS=(-b 2048 -ub 2048 --load-mode none) ;;
     ornith9)  # Ornith-1.5-9B, dense qwen35 with MTP and vision, whole on the GPU; suite 96
-      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, visión, 128K (MTP a 32K)"
+      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 32K"
       M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
       M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
-      M_CTX=131072   # qwen35 hybrid: only the full-attention layers keep a KV cache, cheap at 128K
+      # 32K, as in ia-bench (14 dec 2026). 128K did not fit in 8 GB on 15 dec 2026, not even without
+      # MTP, with -ub 256 or with the vision encoder on the CPU: Ornith is not the OpenCode model.
       M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
-      # At 128K the MTP context (its own KV cache and ~0,6 GB of compute buffers) does not fit next to
-      # the model (15 dec 2026, also with -ub 256, the vision encoder on the CPU or 28 layers on the
-      # GPU): MTP off by default; «ia ornith9 mtp» with IA_CTX=32768 for speed. The vision encoder
-      # stays on the CPU for headroom; images are slower, text is not affected.
-      M_SPEC_DEFAULT=none
-      M_ARGS=(-ngl "${IA_NGL:-99}" --no-mmproj-offload) ;;
+      M_ARGS=(-ngl "${IA_NGL:-99}") ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
@@ -258,7 +258,7 @@ cache_mb() { { du -sm "$HF_CACHE" 2>/dev/null || true; } | awk '{s += $1} END {p
 
 spec_mode() {  # $1 = requested mode (empty: the model's default) → none|mtp
   case "${1:-}" in
-    "") echo "${M_SPEC_DEFAULT:-$M_SPEC}" ;;
+    "") echo "$M_SPEC" ;;
     base|none) echo none ;;
     mtp) [[ "$M_SPEC" == mtp ]] || { echo "✗ $M_ID no trae cabeza MTP" >&2; exit 1; }; echo mtp ;;
     *) echo "✗ Modo «$1» desconocido (base o mtp)" >&2; exit 1 ;;
@@ -288,6 +288,10 @@ serve() {  # serve [model [mode]]: exec llama-server in the foreground
       args+=(--reasoning-budget-message "I have thought enough; writing the answer now.")
     fi
   fi
+  local extra=()   # after the model's own arguments, so they win
+  if [[ -n "${IA_UB:-}" ]]; then extra+=(-ub "$IA_UB"); fi
+  # shellcheck disable=SC2206
+  if [[ -n "${IA_ARGS:-}" ]]; then extra+=($IA_ARGS); fi
   local ctx="${IA_CTX:-$M_CTX}" src=(-hf "$M_REPO")
   if [[ "$M_REPO" == *@*.gguf ]]; then src=(-hfr "${M_REPO%%@*}" -hff "${M_REPO#*@}"); fi
 
@@ -296,7 +300,7 @@ serve() {  # serve [model [mode]]: exec llama-server in the foreground
   installed "$id" || { echo "   ↓ Primera vez: descargando ~$M_SIZE…"; watch_download "$id" & }
   # shellcheck disable=SC2086
   exec "$SERVER" "${src[@]}" ${args[@]+"${args[@]}"} ${M_SAMPLING[@]+"${M_SAMPLING[@]}"} \
-    ${M_ARGS[@]+"${M_ARGS[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local \
+    ${M_ARGS[@]+"${M_ARGS[@]}"} ${extra[@]+"${extra[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local \
     -fa on --cache-type-k "$kv" --cache-type-v "$kv"
 }
 
@@ -540,6 +544,39 @@ say_here() {  # ia say on voxel: plays on voxel's speakers
   rm -rf "$tmp"
 }
 
+# ---------- voxel: probe (largest context that fits) ----------
+
+probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with each context, largest first
+  local id="${1:-}" ctx pid log was_up="" waited best="" port=8099
+  model_info "$id" 2>/dev/null && [[ "$id" != voice ]] || { echo "Uso: ia probe <$MODEL_IDS> [contextos…]"; exit 1; }
+  shift
+  installed "$id" || { echo "✗ $id no está descargado: lánzalo antes una vez (ia $id)."; exit 1; }
+  [[ "$(unit_state ia-server)" == active ]] && was_up=1
+  stop_all >/dev/null
+  log="$(mktemp)"
+  echo "Probando $M_LABEL (${IA_SPEC:-$M_SPEC}, caché ${IA_KV:-q8_0}$(for v in IA_CPU_MOE IA_NGL IA_UB IA_ARGS; do [[ -n "${!v:-}" ]] && printf ', %s=%s' "$v" "${!v}"; done)):"
+  for ctx in ${@:-262144 196608 131072 98304 65536 32768}; do
+    IA_CTX="$ctx" IA_PORT="$port" "$BASH" "$0" serve "$id" > "$log" 2>&1 & pid=$!
+    waited=0
+    while ! up "$port" && kill -0 "$pid" 2>/dev/null && (( waited < 300 )); do sleep 1; waited=$((waited + 1)); done
+    if up "$port"; then
+      echo "   ✓ $ctx cabe · GPU $(gpu)"
+      best="$ctx"
+    else
+      echo "   ✗ $ctx · $(grep -m1 -o -E "allocating [0-9.]+ MiB[^:]*|failed to [a-z ]+(buffers?|cache|context)" "$log" | head -1)"
+    fi
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    [[ -z "$best" ]] || break
+  done
+  rm -f "$log"
+  if [[ -n "$best" ]]; then
+    echo "→ Mayor contexto que cabe: $best. Para usarlo: IA_CTX=$best ia $id (con los mismos ajustes)."
+  else
+    echo "→ No cabe con ninguno de esos contextos con estos ajustes."
+  fi
+  if [[ -n "$was_up" ]]; then restart_saved >/dev/null && echo "   (vuelvo a dejar en marcha el modelo de antes)"; fi
+}
+
 # ---------- commands ----------
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
@@ -559,6 +596,7 @@ case "$cmd" in
   clean)              clean_cache ;;
   update)             update_llama ;;
   serve)              serve "${1:-}" "${2:-}" ;;
+  probe)              probe "$@" ;;
   voice|voz)          case "${1:-start}" in start) voice_start; echo "Voz en marcha (puerto $VOICE_PORT)." ;; stop) systemctl --user stop ia-voice; echo "Voz parada." ;; list) list_voices ;; *) echo "Uso: ia voice [stop|list]"; exit 1 ;; esac ;;
   tts)                tts "$@" ;;
   say)                say_here "$@" ;;

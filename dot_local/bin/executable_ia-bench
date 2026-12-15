@@ -911,13 +911,14 @@ def historial(raiz):
             s, a, c = p.get("suite") or {}, p.get("agente") or {}, p.get("codigo") or {}
             filas.append({
                 "fecha": r.get("fecha", "")[:16].replace("T", " "), "equipo": equipo, "llama_cpp": build, "modelo": nombre,
+                "contexto": m.get("contexto"),
                 "suite": s.get("puntos"), "suite_resueltas": ("%s/%s" % (s["resueltas"], s["total_tareas"])) if s else None,
                 "agente": a.get("puntos"), "agente_resueltas": ("%s/%s" % (a["resueltas"], a["total_tareas"])) if a else None,
                 "codigo_clasico": c.get("puntos"), "herramientas": (p.get("herramientas") or {}).get("puntos"),
                 "tok_s": vel_cod_correo(p) or s.get("tok_s_generacion"),
                 "tok_s_prompt_agente": a.get("tok_s_prompt"), "ram_mb": m.get("memoria_servidor_mb"),
                 "carpeta": os.path.relpath(os.path.dirname(ruta), raiz)})
-    claves = ["fecha", "equipo", "llama_cpp", "modelo", "suite", "suite_resueltas", "agente", "agente_resueltas",
+    claves = ["fecha", "equipo", "llama_cpp", "modelo", "contexto", "suite", "suite_resueltas", "agente", "agente_resueltas",
               "codigo_clasico", "herramientas", "tok_s", "tok_s_prompt_agente", "ram_mb", "carpeta"]
     import csv
     with open(os.path.join(raiz, "historial.csv"), "w", newline="", encoding="utf-8") as f:
@@ -929,11 +930,11 @@ def historial(raiz):
     md = ["# Historial de ia-bench", "",
           "Una fila por modelo y ejecución. suite = media de la batería de código (tareas resueltas del todo); "
           "agente = media de las tareas de agente; código clásico = la prueba de la tabla del catastro.", "",
-          "| fecha | equipo | build | modelo | suite | agente | código clásico | herram. | tok/s | prompt tok/s (agente) | RAM MB |",
-          "|---|---|---|---|---|---|---|---|---|---|---|"]
+          "| fecha | equipo | build | modelo | contexto | suite | agente | código clásico | herram. | tok/s | prompt tok/s (agente) | RAM MB |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in filas:
-        md.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            x["fecha"], x["equipo"], x["llama_cpp"], x["modelo"],
+        md.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            x["fecha"], x["equipo"], x["llama_cpp"], x["modelo"], v(x["contexto"]),
             v(x["suite"]) + (" (%s)" % x["suite_resueltas"] if x["suite_resueltas"] else ""),
             v(x["agente"]) + (" (%s)" % x["agente_resueltas"] if x["agente_resueltas"] else ""),
             v(x["codigo_clasico"]), v(x["herramientas"]), v(x["tok_s"]), v(x["tok_s_prompt_agente"]), v(x["ram_mb"])))
@@ -964,6 +965,19 @@ def esperar_servidor(proc, nombre, log_path, limite_min=90):
                 linea = ""
             log("   … esperando a %s (%ds)  %s" % (nombre, time.time() - t0, linea))
         time.sleep(2)
+    return None
+
+
+def contexto_servidor():
+    """Context the server was started with (llama.cpp reports it in /v1/models meta.n_ctx)."""
+    try:
+        with urllib.request.urlopen(BASE + "/v1/models", timeout=5) as r:
+            datos = json.loads(r.read().decode() or "{}")
+        for m in datos.get("data") or []:
+            if (m.get("meta") or {}).get("n_ctx"):
+                return m["meta"]["n_ctx"]
+    except Exception:
+        pass
     return None
 
 
@@ -1097,6 +1111,7 @@ def main():
                 guardar()
                 continue
             res["segundos_arranque"] = listo
+            res["contexto"] = contexto_servidor()
             log("   ✓ listo en %ss" % listo)
 
             pasos = []
@@ -1188,17 +1203,18 @@ def escribir_resumen(resumen, ruta):
             x = p.get(k)
             return ("%s (%s/%s)" % (x["puntos"], x["resueltas"], x["total_tareas"])) if x and x.get("puntos") is not None else "–"
         ag = p.get("agente") or {}
-        filas.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            nombre, r.get("estado", "…"), nuevo("suite"), nuevo("agente"), pt("transcribir"), pt("extraer"),
+        ctx = r.get("contexto")
+        filas.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            nombre, r.get("estado", "…"), ("%dK" % (ctx // 1024)) if ctx else "–", nuevo("suite"), nuevo("agente"), pt("transcribir"), pt("extraer"),
             pt("razonar"), cod, pt("herramientas"), pt("redactar"), vel or "–", cc or "–",
             ag.get("tok_s_prompt") or "–", xbase, acept, r.get("memoria_servidor_mb") or "–"))
     with open(ruta, "w", encoding="utf-8") as f:
         f.write("# ia-bench · %s · %s\n\nllama.cpp: %s · max_tokens %s · código ×%s\n\n" % (
             resumen["fecha"], resumen.get("equipo", "?"), resumen["llama_cpp"], resumen.get("max_tokens"),
             resumen.get("repeticiones_codigo")))
-        f.write("| modelo | estado | suite | agente | transcribir | extraer | razonar | código | herramientas | redactar "
+        f.write("| modelo | estado | contexto | suite | agente | transcribir | extraer | razonar | código | herramientas | redactar "
                 "| tok/s | tok/s cód+correo | prompt tok/s agente | ×base | aceptación | RAM MB |\n")
-        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         f.write("\n".join(filas) + "\n\nPuntos sobre 100. ✂ = la respuesta se cortó por max_tokens (se quedó "
                 "pensando). «×base» compara la velocidad con el mismo modelo sin borrador en esta misma "
                 "ejecución; «aceptación» es el % de tokens del borrador que se aceptaron.\n"
