@@ -12,7 +12,7 @@
 #   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
 #   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s a 32K
 #   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s a 64K
-#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s (solo 32K: no para OpenCode)
+#   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s (64K: no para OpenCode)
 #   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
 #   ia <modelo> base    → sin decodificación especulativa (MTP)
 #   ia stop             → parar el modelo y la voz
@@ -30,9 +30,9 @@
 #                         (prueba 262144 196608 131072 98304 65536 32768 de mayor a menor; no cambia nada)
 #
 # Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
-#   IA_CTX=65536        → contexto (128K en groot19 y minicpm5, 32K en ornith9, 16K en ocr)
+#   IA_CTX=65536        → contexto (128K en groot19 y minicpm5, 64K en ornith9, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
-#   IA_KV=q4_0          → caché KV más pequeña (q8_0)
+#   IA_KV=q4_0          → caché KV más pequeña (q8_0; q4_0 en ornith9)
 #   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (32; súbelo si falta VRAM)
 #   IA_NGL=30           → capas de Ornith en la gráfica (todas; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
@@ -136,7 +136,7 @@ fi
 
 # model_info ID → M_* for that model. Licenses: all Apache 2.0 or MIT.
 model_info() {
-  M_ID="$1"; M_FILE=""; M_CTX=32768; M_THINK=4096; M_SPEC=none; M_VISION=""; M_NOTE=""
+  M_ID="$1"; M_FILE=""; M_CTX=32768; M_KV=q8_0; M_THINK=4096; M_SPEC=none; M_VISION=""; M_NOTE=""
   M_SAMPLING=(); M_ARGS=()
   case "$1" in
     groot19)  # GrootTeam, qwen35moe 19B/3B active + MTP head. ia-bench v2 (14 dec 2026): suite 100
@@ -159,11 +159,12 @@ model_info() {
       # context (it works without a draft model). -ub 2048 for prompt speed, as in Groot.
       M_ARGS=(-b 2048 -ub 2048 --load-mode none) ;;
     ornith9)  # Ornith-1.5-9B, dense qwen35 with MTP and vision, whole on the GPU; suite 96
-      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 32K"
+      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 64K"
       M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
       M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
-      # 32K, as in ia-bench (14 dec 2026). 128K did not fit in 8 GB on 15 dec 2026, not even without
-      # MTP, with -ub 256 or with the vision encoder on the CPU: Ornith is not the OpenCode model.
+      # The fast one with vision, not the OpenCode model. ia probe (15 dec 2026): with the KV cache
+      # in q8_0 it did not reach 64K; in q4_0 it fits up to 64K with MTP and 96K without, never 128K.
+      M_CTX=65536; M_KV=q4_0
       M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
       M_ARGS=(-ngl "${IA_NGL:-99}") ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
@@ -266,8 +267,9 @@ spec_mode() {  # $1 = requested mode (empty: the model's default) → none|mtp
 }
 
 serve() {  # serve [model [mode]]: exec llama-server in the foreground
-  local id="${1:-${IA_MODEL:-groot19}}" mode host="${IA_HOST:-127.0.0.1}" kv="${IA_KV:-q8_0}" args=()
+  local id="${1:-${IA_MODEL:-groot19}}" mode host="${IA_HOST:-127.0.0.1}" kv args=()
   model_info "$id" || { echo "✗ No conozco el modelo «$id». Opciones: $MODEL_IDS voice"; exit 1; }
+  kv="${IA_KV:-$M_KV}"
   mode="$(spec_mode "${2:-${IA_SPEC:-}}")"
   [[ "$id" == voice ]] && { serve_voice; return; }
 
@@ -554,9 +556,10 @@ probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with eac
   [[ "$(unit_state ia-server)" == active ]] && was_up=1
   stop_all >/dev/null
   log="$(mktemp)"
-  echo "Probando $M_LABEL (${IA_SPEC:-$M_SPEC}, caché ${IA_KV:-q8_0}$(for v in IA_CPU_MOE IA_NGL IA_UB IA_ARGS; do [[ -n "${!v:-}" ]] && printf ', %s=%s' "$v" "${!v}"; done)):"
+  echo "Probando $M_LABEL (${IA_SPEC:-$M_SPEC}, caché ${IA_KV:-$M_KV}$(for v in IA_CPU_MOE IA_NGL IA_UB IA_ARGS; do [[ -n "${!v:-}" ]] && printf ', %s=%s' "$v" "${!v}"; done)):"
   for ctx in ${@:-262144 196608 131072 98304 65536 32768}; do
-    IA_CTX="$ctx" IA_PORT="$port" "$BASH" "$0" serve "$id" > "$log" 2>&1 & pid=$!
+    # «; true» keeps bash from reporting «Aborted (core dumped)» when llama.cpp gives up
+    { IA_CTX="$ctx" IA_PORT="$port" "$BASH" "$0" serve "$id"; true; } > "$log" 2>&1 & pid=$!
     waited=0
     while ! up "$port" && kill -0 "$pid" 2>/dev/null && (( waited < 300 )); do sleep 1; waited=$((waited + 1)); done
     if up "$port"; then
