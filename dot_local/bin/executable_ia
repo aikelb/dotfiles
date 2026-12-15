@@ -159,7 +159,10 @@ model_info() {
       M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
       M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
       M_CTX=131072   # qwen35 hybrid: only the full-attention layers keep a KV cache, cheap at 128K
-      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0); M_ARGS=(-ngl "${IA_NGL:-99}") ;;
+      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0)
+      # At 128K with MTP the compute buffers did not fit (15 dec 2026): the vision encoder (~0,9 GB)
+      # goes to the CPU; images are slower, text is not affected.
+      M_ARGS=(-ngl "${IA_NGL:-99}" --no-mmproj-offload) ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
@@ -537,6 +540,10 @@ say_here() {  # ia say on voxel: plays on voxel's speakers
 # ---------- commands ----------
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+case "$cmd" in   # short names, also «ia groot 19»
+  groot|ornith) if [[ "${1:-}" =~ ^[0-9]+$ ]]; then cmd="$cmd$1"; shift; else cmd="${cmd}$([[ $cmd == groot ]] && echo 19 || echo 9)"; fi ;;
+  minicpm|mini) cmd=minicpm5 ;;
+esac
 case "$cmd" in
   "")                 status ;;
   groot19|minicpm5|ornith9|ocr) start_model "$cmd" "${1:-}" ;;
