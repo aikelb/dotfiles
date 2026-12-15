@@ -193,9 +193,10 @@
       "models": {
         "local": {
           "name": "local",
+          // Same context as the ia models (128K); 32K output so long files (lens HTML) fit in one go.
           "limit": {
-            "context": 32768,
-            "output": 8192
+            "context": 131072,
+            "output": 32768
           }
         }
       }

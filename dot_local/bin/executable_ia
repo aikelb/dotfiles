@@ -10,8 +10,8 @@
 #
 # Uso:
 #   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
-#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s
-#   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s
+#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~55 tok/s a 32K
+#   ia minicpm5         → MiniCPM5-15B-A2.5B, alternativa (mejor español), ~47 tok/s a 64K
 #   ia ornith9          → Ornith-1.5-9B con visión, en pruebas, ~81 tok/s
 #   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
 #   ia <modelo> base    → sin decodificación especulativa (MTP)
@@ -28,10 +28,11 @@
 #   ia serve [modelo]   → servidor en primer plano (lo usan el servicio e ia-bench)
 #
 # Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
-#   IA_CTX=65536        → contexto (por defecto el de cada modelo)
+#   IA_CTX=65536        → contexto (por defecto 128K en los de texto, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
 #   IA_KV=q4_0          → caché KV más pequeña (q8_0)
-#   IA_CPU_MOE=30       → capas de Groot con los expertos en la RAM (28; súbelo si falta VRAM)
+#   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (32; súbelo si falta VRAM)
+#   IA_NGL=30           → capas de Ornith en la gráfica (todas; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
 # Otras: IA_REMOTE (equipo al que reenviar, voxel), IA_PORT (8080), IA_HOST (lo pone el servicio:
 # fuera de 127.0.0.1 exige clave), IA_KEY_FILE, IA_VOICE_PORT (8090), IA_VOICE_REF.
@@ -51,7 +52,7 @@ KEY_FILE="${IA_KEY_FILE:-$CONF/api-key}"
 HF_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
 VOICES="$HOME/models/voices"
 VOICE_REF="${IA_VOICE_REF:-$VOICES/ibai.wav}"
-SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_SPEC_N"
+SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_NGL IA_SPEC_N"
 MODEL_IDS="groot19 minicpm5 ornith9 ocr"
 ALL_TAGS="code agent chat vision docs ocr voice"
 
@@ -135,23 +136,30 @@ model_info() {
   M_SAMPLING=(); M_ARGS=()
   case "$1" in
     groot19)  # GrootTeam, qwen35moe 19B/3B active + MTP head. ia-bench v2 (14 dec 2026): suite 100
-      M_LABEL="Groot 19B-A3B Q4_K_M"; M_DESC="Groot 19B · MoE 3B activos, MTP, 32K"
+      M_LABEL="Groot 19B-A3B Q4_K_M"; M_DESC="Groot 19B · MoE 3B activos, MTP, 128K"
       M_REPO="GrootTeam/Groot-19B-A3B-261023-GGUF:Q4_K_M"; M_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
-      M_SIZE="11,7 GB"; M_TAGS="code agent chat"; M_NOTE="principal"; M_SPEC=mtp
+      M_SIZE="11,7 GB"; M_TAGS="code agent chat"; M_NOTE="principal"; M_SPEC=mtp; M_CTX=131072
       M_SAMPLING=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
       # Shared layers and some experts on the GPU, the rest of the experts in RAM; -ub 2048 doubles
-      # prompt speed (the experts cross PCIe once per batch).
-      M_ARGS=(-ngl 99 --n-cpu-moe "${IA_CPU_MOE:-28}" -b 2048 -ub 2048) ;;
-    minicpm5)  # OpenBMB MoE 15B/2.5B active. Main model on the Mac 10-14 dec 2026; suite 91
-      M_LABEL="MiniCPM5 15B-A2.5B Q4_K_S"; M_DESC="MiniCPM5 15B · MoE 2,5B activos, 64K, buen español"
+      # prompt speed (the experts cross PCIe once per batch). --load-mode none: the experts in RAM
+      # are loaded, not mmapped (llama.cpp's own advice with tensor overrides). At 128K the main
+      # context fits with 28 layers in RAM, but the MTP context (its own KV and compute buffer, ~1 GB)
+      # did not (15 dec 2026): 32. llama.cpp's fit does not count the MTP context, hence the fixed value.
+      M_ARGS=(-ngl 99 --n-cpu-moe "${IA_CPU_MOE:-32}" -b 2048 -ub 2048 --load-mode none) ;;
+    minicpm5)  # OpenBMB MoE 15B/2.5B active, 524K context. Main model on the Mac 10-14 dec 2026; suite 91
+      M_LABEL="MiniCPM5 15B-A2.5B Q4_K_S"; M_DESC="MiniCPM5 15B · MoE 2,5B activos, 128K, buen español"
       M_REPO="bartowski/MiniCPM5-15B-A2.5B-GGUF:Q4_K_S"; M_FILE="MiniCPM5-15B-A2.5B-Q4_K_S.gguf"
-      M_SIZE="9,1 GB"; M_TAGS="code agent chat"; M_CTX=65536
-      M_SAMPLING=(--temp 1.0 --top-p 0.95 --min-p 0) ;;
+      M_SIZE="9,1 GB"; M_TAGS="code agent chat"; M_CTX=131072
+      M_SAMPLING=(--temp 1.0 --top-p 0.95 --min-p 0)
+      # 9,1 GB does not fit in 8 GB: no -ngl, so llama.cpp's fit decides what goes to RAM for this
+      # context (it works without a draft model). -ub 2048 for prompt speed, as in Groot.
+      M_ARGS=(-b 2048 -ub 2048 --load-mode none) ;;
     ornith9)  # Ornith-1.5-9B, dense qwen35 with MTP and vision, whole on the GPU; suite 96
-      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 32K"
+      M_LABEL="Ornith-1.5 9B Q4_K_M"; M_DESC="Ornith-1.5 9B · denso, MTP, visión, 128K"
       M_REPO="ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"; M_FILE="Ornith-1.5-9B-Q4_K_M.gguf"
       M_SIZE="6,7 GB"; M_TAGS="code agent chat vision docs"; M_NOTE="en pruebas"; M_SPEC=mtp; M_VISION=1
-      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0); M_ARGS=(-ngl 99) ;;
+      M_CTX=131072   # qwen35 hybrid: only the full-attention layers keep a KV cache, cheap at 128K
+      M_SAMPLING=(--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0); M_ARGS=(-ngl "${IA_NGL:-99}") ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
@@ -227,6 +235,7 @@ up() {  # $1 = port: answers /health and lists its models (no key needed for /he
 }
 
 unit_state() { systemctl --user is-active "$1" 2>/dev/null || true; }
+n_restarts() { systemctl --user show -p NRestarts --value "$1" 2>/dev/null || echo 0; }
 
 server_pids() {  # llama-server processes on port $1 (service or foreground)
   pgrep -f "llama-server.*--port $1( |$)" 2>/dev/null || true
@@ -306,13 +315,19 @@ watch_download() {  # background: download progress until the model is in the ca
 # ---------- voxel: services ----------
 
 wait_up() {  # $1 = unit, $2 = port, $3 = what: waits until it answers, showing its log
-  local unit="$1" port="$2" since waited=0 line last=""
+  local unit="$1" port="$2" since waited=0 line last="" restarts
   since="$(date '+%Y-%m-%d %H:%M:%S')"
+  restarts="$(n_restarts "$unit")"
   echo "→ Arrancando $3 (Ctrl+C deja de esperar; sigue cargando)…"
   while ! up "$port"; do
-    if [[ "$(unit_state "$unit")" == failed ]] || { (( waited > 10 )) && [[ "$(unit_state "$unit")" == inactive ]]; }; then
-      echo "✗ No arrancó. Últimas líneas del log (ia logs para más):"
-      journalctl --user -u "$unit" --since "$since" -n 15 -o cat --no-pager 2>/dev/null | sed 's/^/   /'
+    # systemd restarts a crashing server every 15 s (Restart=on-failure): one restart means it crashed
+    if [[ "$(unit_state "$unit")" == failed || "$(n_restarts "$unit")" != "$restarts" ]] \
+        || { (( waited > 10 )) && [[ "$(unit_state "$unit")" == inactive ]]; }; then
+      systemctl --user stop "$unit" 2>/dev/null || true
+      echo "✗ No arrancó (lo he parado para que no se reinicie en bucle). Errores del log:"
+      journalctl --user -u "$unit" --since "$since" -o cat --no-pager 2>/dev/null \
+        | grep -i -E "error|fail|abort|out of memory|unable|cannot|exception|terminate" | grep -v "Consumed" \
+        | tail -15 | sed 's/^/   /'
       exit 1
     fi
     sleep 2; waited=$((waited + 2))
