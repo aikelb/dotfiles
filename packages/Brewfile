@@ -1,8 +1,6 @@
 # macOS packages: `brew bundle --file=packages/Brewfile` (chezmoi lo ejecuta solo cuando este fichero cambia).
 # Regenerar desde lo instalado: brew bundle dump --file=packages/Brewfile --force  (y volver a agrupar)
-# Última revisión: 11 nov 2026
-
-tap "stablyai/orca", trusted: { casks: ["orca"] }
+# Última revisión: 15 dic 2026
 
 # ── Shell y terminal ─────────────────────────────────────────
 brew "chezmoi"
@@ -25,6 +23,7 @@ brew "gh"
 brew "lazygit"
 brew "git-filter-repo"
 brew "gopass"
+brew "gitleaks"          # task check de ops
 
 # ── Editores ─────────────────────────────────────────────────
 brew "neovim"
@@ -37,26 +36,21 @@ brew "go-task"           # Taskfiles de ops, home-deals-tracker, recipes
 # JS/TS: bun, con su instalador oficial (curl -fsSL https://bun.sh/install | bash), no Homebrew: `bun link` deja pin en ~/.bun/bin
 brew "uv"
 brew "ruff"
-brew "python@3.12"       # ¿siguen haciendo falta tres versiones de Python?
-brew "python@3.14"
-brew "python@3.15"
+brew "python@3.15"       # python3 del sistema; las demás versiones, con uv
 brew "rbenv"
 brew "xcodegen"
 brew "silicon"
-brew "pango"
 
 # ── Contenedores ─────────────────────────────────────────────
-# OrbStack y colima hacen lo mismo: conviene quedarse con uno.
-cask "orbstack"
 brew "colima", restart_service: :changed
 brew "docker"
+brew "docker-buildx"
 brew "docker-compose"
 brew "docker-credential-helper"
 brew "lazydocker"
 
 # ── IA y agentes ─────────────────────────────────────────────
 brew "herdr"             # multiplexor de agentes (+ plugin Ovis: herdr plugin install devswha.ovis)
-uv "huggingface-hub"
 
 # ── Multimedia ───────────────────────────────────────────────
 brew "ffmpeg"
@@ -65,7 +59,6 @@ brew "yt-dlp"
 # ── Apps ─────────────────────────────────────────────────────
 cask "godot"
 cask "localsend"
-brew "irssi"             # ¿sigue en uso ahora que tienes Halloy?
 
 # ── Fuentes ──────────────────────────────────────────────────
 cask "font-fira-code-nerd-font"
