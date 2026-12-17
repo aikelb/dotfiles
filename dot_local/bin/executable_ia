@@ -32,7 +32,7 @@
 #   IA_CTX=65536        → contexto (128K en groot19, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
 #   IA_KV=q4_0          → caché KV más pequeña (q8_0 por defecto)
-#   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (32; súbelo si falta VRAM)
+#   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (30; súbelo si falta VRAM)
 #   IA_NGL=30           → capas en la gráfica (99 en groot19; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
 #   IA_UB=256           → tamaño de los bloques al leer el prompt (el del modelo; menos = menos VRAM)
@@ -147,8 +147,11 @@ model_info() {
       # prompt speed (the experts cross PCIe once per batch). --load-mode none: the experts in RAM
       # are loaded, not mmapped (llama.cpp's own advice with tensor overrides). At 128K the main
       # context fits with 28 layers in RAM, but the MTP context (its own KV and compute buffer, ~1 GB)
-      # did not (15 dec 2026): 32. llama.cpp's fit does not count the MTP context, hence the fixed value.
-      M_ARGS=(-ngl "${IA_NGL:-99}" --n-cpu-moe "${IA_CPU_MOE:-32}" -b 2048 -ub 2048 --load-mode none) ;;
+      # did not (15 dec 2026): 32. Since b13338 the MTP draft shares the target's compute buffers
+      # (17 dec 2026, b13413, 128K): 32 → 6.8 GB, 30 → 7.2 GB, 28 → 7.7 GB of 8.2 GB; 30 keeps ~1 GB
+      # free (28 was not clearly faster in ia-bench). --fit off: the value is set by hand, and
+      # llama.cpp's fit would silently move layers to the CPU to keep its own ~1 GB margin.
+      M_ARGS=(-ngl "${IA_NGL:-99}" --n-cpu-moe "${IA_CPU_MOE:-30}" -b 2048 -ub 2048 --load-mode none --fit off) ;;
     ocr)  # Xiaomi-OCR-0 0.8B with vision: documents to Markdown (prompt in ia-bench)
       M_LABEL="Xiaomi-OCR-0 Q6_K"; M_DESC="Xiaomi-OCR-0 · documentos a texto, muy rápido"
       M_REPO="prithivMLmods/Xiaomi-OCR-0-GGUF:Q6_K"; M_FILE="Xiaomi-OCR-0"
@@ -706,6 +709,16 @@ say_here() {  # ia say on voxel: plays on voxel's speakers
 
 # ---------- voxel: probe (largest context that fits) ----------
 
+probe_cleanup() {  # $1 = port: stop any llama-server on it and wait until it is gone (false if it stays)
+  local p n=0
+  for p in $(server_pids "$1"); do kill "$p" 2>/dev/null || true; done
+  while [[ -n "$(server_pids "$1")" ]] && (( n < 20 )); do sleep 0.5; n=$((n + 1)); done
+  if [[ -n "$(server_pids "$1")" ]]; then
+    for p in $(server_pids "$1"); do kill -9 "$p" 2>/dev/null || true; done; sleep 1
+  fi
+  [[ -z "$(server_pids "$1")" ]]
+}
+
 probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with each context, largest first
   local id="${1:-}" ctx pid log was_up="" waited best="" port=8099
   model_info "$id" 2>/dev/null && [[ "$id" != voice ]] || { echo "Uso: ia probe <$MODEL_IDS> [contextos…]"; exit 1; }
@@ -713,6 +726,10 @@ probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with eac
   installed "$id" || { echo "✗ $id no está descargado: lánzalo antes una vez (ia $id)."; exit 1; }
   [[ "$(unit_state ia-server)" == active ]] && was_up=1
   stop_all >/dev/null
+  # a server left on the probe's port would answer for every context: close it first
+  probe_cleanup "$port" || { echo "✗ Hay un llama-server en el puerto $port que no se cierra: $(server_pids "$port" | tr '\n' ' ')"; exit 1; }
+  trap 'probe_cleanup '"$port"'' EXIT
+  trap 'exit 130' INT TERM   # so Ctrl+C also goes through the EXIT trap
   log="$(mktemp)"
   echo "Probando $M_LABEL (${IA_SPEC:-$M_SPEC}, caché ${IA_KV:-$M_KV}$(for v in IA_CPU_MOE IA_NGL IA_UB IA_ARGS; do [[ -n "${!v:-}" ]] && printf ', %s=%s' "$v" "${!v}"; done)):"
   for ctx in ${@:-262144 196608 131072 98304 65536 32768}; do
@@ -726,7 +743,8 @@ probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with eac
     else
       echo "   ✗ $ctx · $(grep -m1 -o -E "allocating [0-9.]+ MiB[^:]*|failed to [a-z ]+(buffers?|cache|context)" "$log" | head -1)"
     fi
-    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    # $pid is the subshell; llama-server is its child and outlives it: close it by its port
+    kill "$pid" 2>/dev/null || true; probe_cleanup "$port" || true; wait "$pid" 2>/dev/null || true
     [[ -z "$best" ]] || break
   done
   rm -f "$log"
