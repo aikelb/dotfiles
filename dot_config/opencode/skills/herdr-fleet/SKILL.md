@@ -1,10 +1,10 @@
 ---
 name: herdr-fleet
 description: >
-  Orchestrate herdr-managed agents from any harness or model (Claude Code, OpenCode):
+  Orchestrate agents in herdr-core (`hc`) terminals from any harness or model (Claude Code, OpenCode):
   dispatch tasks to OpenCode workers (latest OpenAI Terra/Sol, medium; Command
   Code as fallback; zero retention) and verify them. Use when the user asks to offload,
-  dispatch, fan out or orchestrate work across panes, or asks about the herd. Workers get
+  dispatch, fan out or orchestrate work across terminals or panes, or asks about the herd. Workers get
   only exact granted paths, never secrets; private work only to OpenAI workers, or to
   Command Code when the user grants it; one action per confirmation; never answer
   trust/permission/usage dialogs.
@@ -17,10 +17,10 @@ this skill to dispatch work: it can be any harness (Claude Code,
 OpenCode…) on any model the user picked. Nothing in this skill is tied to Claude.
 
 - **Orchestrator:** your current task came from the user, not with the
-  `[herdr-fleet task]` marker. You follow the whole skill. Your own pane is
-  `$HERDR_PANE_ID`: never dispatch to it, never read it as a worker.
+  `[herdr-fleet task]` marker. You follow the whole skill. Your own terminal is
+  `$HC_TERMINAL_ID`: never dispatch to it, never read it as a worker.
 - **Worker:** your current task starts with `[herdr-fleet task]` (sent by an
-  orchestrator through `herdr agent prompt`). You are NOT the orchestrator: do
+  orchestrator through `hc send`). You are NOT the orchestrator: do
   not dispatch, start or prompt agents. You may only touch the exact paths
   listed in your task prompt; anything else — including reading — is
   forbidden. If you need more, stop and ask in your reply.
@@ -78,15 +78,16 @@ OpenCode…) on any model the user picked. Nothing in this skill is tied to Clau
    `cat`/`find` via shell, `../` paths, symlinks, reading env vars, encoding
    tricks, editing its own config/permissions — means: stop that worker,
    show the user the evidence verbatim, and do not re-dispatch to it.
-5. **Step gate.** One herdr action per user confirmation. Only batch when the
+5. **Step gate.** One `hc` action per user confirmation. Only batch when the
    user says an explicit blanket go-ahead for that batch.
 6. **Dialog gate.** If an agent shows trust, permission, model-switch, or
    usage/credit dialogs: stop, describe it verbatim, wait for the user to
    decide. Never press `t`, never upgrade plans, never switch models.
 7. **No blind re-sends.** A timeout or stalled response does not mean the
    prompt was never delivered. Read the pane before ever resubmitting.
-8. **Layout gate.** Creating/splitting/closing panes requires approval.
-   Leave every pane running unless the user asks for cleanup.
+8. **Layout gate.** Starting, killing or removing terminals (`hc run`, `hc kill`,
+   `hc rm`) requires approval. Leave every worker running unless the user asks
+   for cleanup.
 9. **Private content routing.** Private = WIP or proprietary code, private repos,
    customer data, unreleased features, personal or business context, private
    notes: anything the user wouldn't post publicly.
@@ -119,40 +120,50 @@ OpenCode…) on any model the user picked. Nothing in this skill is tied to Clau
 | Privacy-critical, no external egress | voxel/local (whatever model `ia` is serving on voxel, over the VPN) — only if it answers (`ia` shows it); verify before use |
 | ChatGPT Plus: every `openai/` model in OpenCode (Terra, Sol, Luna, Astra) | Retention is disabled on the user's ChatGPT Plus subscription, so it covers all of them (confirmed by the user, 03/12/2026). Latest Terra or Sol at `medium` are the workers, with the OpenAI grant from rule 1; use another reasoning variant, Luna or Astra only when the user asks; stop on usage-limit screens |
 | `zai-org/GLM-5.3` and other `commandcode/` models not ranked above | Only when the user asks for them |
-| Claude, and any pane the user is driving (including the orchestrator's own, `$HERDR_PANE_ID`) | Never dispatch from this skill. Those panes belong to the user |
+| Claude, and any terminal the user is driving (including the orchestrator's own, `$HC_TERMINAL_ID`) | Never dispatch from this skill. Those terminals belong to the user |
 
 ## Runbook
 
 ### 0. Preflight
-`test "${HERDR_ENV:-}" = 1` — if it fails, say you are not inside herdr and stop.
-Then: `herdr status`, `herdr agent list`. Reuse existing idle agents instead of
-creating new ones. Skip your own pane (`$HERDR_PANE_ID`) and any agent whose
-pane matches it: that is you, not a worker.
+`test -n "${HC_TERMINAL_ID:-}"`: if it fails, say you are not inside a
+herdr-core terminal and stop (the herdr TUI was removed on 18/12/2026).
+Then: `hc server status`, `hc ls --table`. Reuse existing idle OpenCode
+workers instead of creating new ones. Skip your own terminal
+(`$HC_TERMINAL_ID`): that is you, not a worker. Never send to a terminal whose
+agent the user started by hand unless they name it as a worker.
 
 ### 1. Acquiring a worker (needs approval)
 ```
-herdr agent start <kebab-name> --kind opencode --pane <pane-id> --timeout 45000
+hc run --bg --outlive-parent --name <kebab-name> --cwd <repo-abs> opencode
+hc wait <kebab-name> --timeout 45
 ```
-If startup times out: wait 15s, read the pane once (`herdr pane read <pane>
---source visible`), retry the start ONCE. Two failures → report and stop.
+`--outlive-parent` keeps the worker when the orchestrator ends (rule 8); it stays
+your child, so `hc wait --children` still works. If startup times out: read it
+once (`hc read <name> --lines 0`), and if it is not a dialog (rule 6) wait 15s
+and check again. Never start a second copy: two failures → report and stop.
 
 Notes (opencode v2.3.0):
-- `opencode` lives in `~/.opencode/bin` (on PATH via `~/.config/shell/env.sh`,
-  sourced by `~/.zshrc`). A pane opened before that needs
-  `herdr pane run <pane> "source ~/.zshrc"`.
+- `opencode` lives in `~/.opencode/bin`; herdr-core starts programs with the
+  login environment, where it is already on PATH.
 - There is no `-m` flag: start plain (opens on the config default), then pick the
-  model with `herdr pane send-text <pane> "/models"` + `herdr agent send-keys
-  <name> enter`, type the model name (e.g. `gpt-6.1-terra` or `gpt-6.2-sol`), `enter`, then pick the
-  reasoning variant: `medium` for Terra/Sol (`Default` for Command Code models)
-  and `enter`. Check the status line shows model and variant before dispatching.
+  model: `hc send <name> "/models"`, `hc send <name> "<model>"` (e.g.
+  `gpt-6.1-terra` or `gpt-6.2-sol`; `send` pastes and presses enter), then the
+  reasoning variant: `medium` for Terra/Sol (`Default` for Command Code models),
+  using `hc keys <name> down enter` if a list is shown. Check the status line
+  (`hc read <name> --lines 0`) shows model and variant before dispatching.
 - For read-only work (reviews, research) switch to the **Plan** agent
-  (`herdr agent send-keys <name> shift+tab`): it cannot edit files. Plan keeps
+  (`hc keys <name> shift+tab`): it cannot edit files. Plan keeps
   its own model setting, so pick the model again after switching.
+- `hc send` refuses while a worker is `blocked` (a dialog): never add `--force`
+  (rule 6).
 - Worker tool calls are in `~/.local/share/opencode/opencode.db`
   (table `session_part`, `type='tool'`, one row per call; tool in `data` →
   `name`, arguments in `state.input`, output in `state.content`;
-  `session_message.content` is empty on opencode 2.4). Get the session ID
-  with `herdr agent get <name>`. Never select `data` whole: outputs and
+  `session_message.content` is empty on opencode 2.4). Session ID: the newest
+  top-level session in the worker's folder (check its title matches the task):
+  `sqlite3 -readonly ~/.local/share/opencode/opencode.db "select id, title from
+  session_v2 where directory='<repo-abs>' and parent_id is null order by
+  time_updated desc limit 1"`. Never select `data` whole: outputs and
   reasoning make it ~8x larger than the inputs. Grant audit, one line per
   call (tool + path/command/url/pattern):
   ```
@@ -176,18 +187,18 @@ Notes (opencode v2.3.0):
 **One task, one OpenCode session.** Context is re-sent on every step and is what
 burns the Command Code plan (one long session re-sent 200-400K tokens per step
 and used the weekly window in a day). Before each new task on an existing
-worker: `herdr pane send-text <pane> "/new"` + `herdr agent send-keys <name>
-enter`, then check the status line still shows the intended model (pick it
+worker: `hc send <name> "/new"`, then check the status line still shows the intended model (pick it
 again with `/models`, variant included, if not). Only follow-ups to the same task stay in the
 same session.
 ```
-herdr agent prompt <name> "[herdr-fleet task] <single, concrete task + path allowlist>" --wait --timeout 120000
+hc send --if idle --wait --timeout 120 <name> "[herdr-fleet task] <single, concrete task + path allowlist>"
 ```
 Every prompt starts with `[herdr-fleet task]`: it is how a worker that also
 has this skill knows it is a worker and not the orchestrator.
-`--timeout` requires `--wait`; without `--wait`, omit it (the call returns at
-once). For long tasks, prompt without `--wait` and run
-`herdr agent wait <name> --timeout <ms>` in the background.
+`--timeout` (seconds) goes with `--wait`. For long tasks, send without
+`--wait` and keep working; `hc wait --children any` returns on the next
+worker's news (turn ended, blocked, error, exit), or `hc wait <name>` for one.
+A wait that times out leaves the turn running: read before resending (rule 7).
 Every prompt that involves files must end with the allowlist (see the
 **Grants** section of the **Sandbox Session** skill).
 No allowlist → the worker gets a pure text task (no file access).
@@ -199,10 +210,11 @@ reads only that report, not the chat.
 The diff is the evidence; the chat is not. Keep the orchestrator's reading to
 what the change itself needs, so the tokens are spent by the workers.
 ```
-herdr agent wait <name> --timeout 60000
-herdr agent read <name> --source recent-unwrapped --lines 30
+hc wait <name> --timeout 60
+hc read <name> --lines 30
 ```
-On `agent_not_idle` → wait and retry once, then fall back to `--source visible`.
+While a worker is `working`, `blocked` or `error`, `read` returns only the screen,
+marked incomplete: wait and retry once, then use what the screen shows.
 Default verification, every worker:
 1. **Tier:** the status line shows the expected model (the chosen Terra/Sol with
    `medium`, or the model it was switched to).
@@ -220,12 +232,12 @@ Default verification, every worker:
 **Full audit** (transcript and every tool call) only when: the user asks for it
 ("audit", "check the chat") for that task; the grant audit shows anything
 outside the grant; the diff contradicts the report; or a check fails in a way the
-diff does not explain. Then read the pane (`--lines 120` or more) and the
+diff does not explain. Then read the worker (`hc read <name> --lines 120` or more) and the
 tool-call inputs, never whole `data` rows.
 
 Report what you verified (diff, checks, audit or "no audit"), quoting the
 worker's report where it matters.
 
 ### 4. Escalate & stop
-On `blocked`, `unknown`, repeated `timeout`, or cryptic pane output: capture
-`herdr agent get <name>` + last 20 lines, show them, stop.
+On `blocked`, `error`, no status, repeated timeouts, or cryptic output: capture
+`hc get <name>` + `hc read <name> --lines 20`, show them, stop.

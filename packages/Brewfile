@@ -50,7 +50,7 @@ brew "docker-credential-helper"
 brew "lazydocker"
 
 # ── IA y agentes ─────────────────────────────────────────────
-brew "herdr"             # multiplexor de agentes (+ plugin Ovis: herdr plugin install devswha.ovis)
+# herdr-core (hc) y Ovis no van por Homebrew: los instala el instalador de Ovis (OVIS_RUNTIME=herdr-core) en ~/.local/bin y ~/.local/share/ovis
 
 # ── Multimedia ───────────────────────────────────────────────
 brew "ffmpeg"

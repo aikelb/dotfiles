@@ -1,0 +1,8 @@
+# herdr was replaced by herdr-core (hc) on 2026-12-18: remove its leftovers from the target
+.claude/hooks/herdr-agent-state.sh
+.config/opencode/plugins/herdr-agent-state.js
+.config/opencode/herdr-tui-session.js
+.config/opencode/herdr-opencode
+.config/opencode/cli.json
+.config/opencode/tui.jsonc
+.config/herdr/config.toml
