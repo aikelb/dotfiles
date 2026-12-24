@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+  echo "$1" >&2
+  echo "Usage: status.sh [-t SECONDS] [-j JOBS] < list" >&2
+  exit 2
+}
+
+seconds=5 jobs=4
+while getopts ':t:j:' option; do
+  case $option in
+    t) seconds=$OPTARG ;;
+    j) jobs=$OPTARG ;;
+    *) fail "Wrong option: -$OPTARG" ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($# == 0)) || fail "Unexpected argument: $1"
+for number in "$seconds" "$jobs"; do
+  [[ $number =~ ^[1-9][0-9]*$ ]] || fail "Not a number from 1: $number"
+done
+
+names=() urls=() expected=()
+while IFS=$' \t' read -r -a fields || ((${#fields[@]})); do
+  ((${#fields[@]})) || continue
+  [[ ${fields[0]} != '#'* ]] || continue
+  ((${#fields[@]} == 2 || ${#fields[@]} == 3)) || fail "Wrong line: ${fields[*]}"
+  codes=${fields[2]-200}
+  [[ $codes =~ ^[0-9x]{3}(,[0-9x]{3})*$ ]] || fail "Wrong codes: $codes"
+  names+=("${fields[0]}") urls+=("${fields[1]}") expected+=("$codes")
+done
+
+folder=$(mktemp -d)
+trap 'rm -r -- "${folder:?}"' EXIT
+
+check() {
+  local code pattern
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$seconds" "${urls[$1]}" 2>/dev/null </dev/null) || code=error
+  pattern=${expected[$1]//x/[0-9]}
+  if [[ $code =~ ^(${pattern//,/|})$ ]]; then echo "ok ${names[$1]} $code"; else echo "FAIL ${names[$1]} $code"; fi >"$folder/$1"
+}
+
+running=0
+for i in "${!names[@]}"; do
+  if ((running >= jobs)); then
+    wait -n
+    running=$((running - 1))
+  fi
+  check "$i" &
+  running=$((running + 1))
+done
+wait
+
+result=0
+for i in "${!names[@]}"; do
+  line=$(<"$folder/$i")
+  printf '%s\n' "$line"
+  [[ $line == ok* ]] || result=1
+done
+exit "$result"

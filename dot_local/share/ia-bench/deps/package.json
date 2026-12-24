@@ -1,0 +1,5 @@
+{
+  "name": "ia-bench-deps",
+  "private": true,
+  "dependencies": { "@electric-sql/pglite": "0.6.4", "happy-dom": "21.0.4", "svelte": "5.57.3" }
+}

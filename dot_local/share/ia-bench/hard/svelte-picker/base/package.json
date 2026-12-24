@@ -1,0 +1,1 @@
+{ "name": "slots", "private": true, "type": "module", "scripts": { "test": "bun test --conditions browser test" } }

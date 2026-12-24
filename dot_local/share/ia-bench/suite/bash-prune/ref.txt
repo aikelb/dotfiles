@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+  echo "$1" >&2
+  echo "Usage: prune.sh [-n] <folder> <keep>" >&2
+  exit 2
+}
+
+dry=
+if [[ ${1-} == -n ]]; then
+  dry=yes
+  shift
+fi
+(($# == 2)) || usage "Two arguments are needed"
+folder=$1 keep=$2
+[[ $keep =~ ^0*[1-9][0-9]*$ ]] || usage "Not a number from 1: $keep"
+[[ $folder == /* ]] || folder=./$folder
+[[ -d $folder ]] || usage "No such folder: $folder"
+keep=$((10#$keep))
+
+shopt -s nullglob dotglob
+declare -A groups=()
+for path in "$folder"/*; do
+  name=${path##*/}
+  [[ -f $path && ! -L $path && $name =~ ^(.+)-([0-9]{8}(-[0-9]{6})?)\.tar\.gz$ ]] || continue
+  groups[${BASH_REMATCH[1]}]+="${BASH_REMATCH[2]} "
+done
+((${#groups[@]})) || exit 0
+
+mapfile -d '' -t sorted < <(printf '%s\0' "${!groups[@]}" | sort -z)
+for group in "${sorted[@]}"; do
+  mapfile -t dates < <(tr ' ' '\n' <<<"${groups[$group]% }" | sort)
+  for ((i = 0; i < ${#dates[@]} - keep; i++)); do
+    name=$group-${dates[i]}.tar.gz
+    [[ -n $dry ]] || rm -f -- "${folder:?}/${name:?}"
+    printf '%s\n' "$name"
+  done
+done

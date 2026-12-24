@@ -10,7 +10,8 @@
 #
 # Uso:
 #   ia                  → qué está en marcha (modelo, GPU, voz) y esta ayuda
-#   ia groot19          → Groot-19B-A3B, el principal (código y agentes en OpenCode), ~53 tok/s a 128K
+#   ia qwen4            → Qwen4-35B-A3B, el principal (código y agentes en OpenCode), ~50 tok/s a 128K
+#   ia groot19          → Groot-19B-A3B, el de reserva: programa peor, pero gasta mucha menos RAM
 #   ia ocr              → Xiaomi-OCR-0: documentos a texto/Markdown
 #   ia <modelo> base    → sin decodificación especulativa (MTP)
 #   ia stop             → parar el modelo y la voz
@@ -29,11 +30,11 @@
 #                         (prueba 262144 196608 131072 98304 65536 32768 de mayor a menor; no cambia nada)
 #
 # Variables (se guardan con el modelo y valen hasta el siguiente «ia <modelo>»):
-#   IA_CTX=65536        → contexto (128K en groot19, 16K en ocr)
+#   IA_CTX=65536        → contexto (128K en qwen4 y groot19, 16K en ocr)
 #   IA_THINK=8192       → tokens pensando como mucho (4096; -1 = sin límite)
 #   IA_KV=q4_0          → caché KV más pequeña (q8_0 por defecto)
-#   IA_CPU_MOE=34       → capas de Groot con los expertos en la RAM (30; súbelo si falta VRAM)
-#   IA_NGL=30           → capas en la gráfica (99 en groot19; bájalo si falta VRAM)
+#   IA_CPU_MOE=38       → capas con los expertos en la RAM (37 en qwen4, 30 en groot19; súbelo si falta VRAM)
+#   IA_NGL=30           → capas en la gráfica (99, todas; bájalo si falta VRAM)
 #   IA_SPEC_N=3         → tokens que propone MTP (2)
 #   IA_UB=256           → tamaño de los bloques al leer el prompt (el del modelo; menos = menos VRAM)
 #   IA_ARGS="--foo 1"   → argumentos extra para llama-server, para probar configuraciones
@@ -56,7 +57,7 @@ HF_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
 VOICES="$HOME/models/voices"
 VOICE_REF="${IA_VOICE_REF:-$VOICES/ibai.wav}"
 SETTINGS="IA_CTX IA_THINK IA_KV IA_CPU_MOE IA_NGL IA_SPEC_N IA_UB IA_ARGS"
-MODEL_IDS="groot19 ocr"
+MODEL_IDS="qwen4 groot19 ocr"
 ALL_TAGS="code agent chat docs ocr voice"
 
 # ---------- client: everything runs on voxel ----------
@@ -137,11 +138,25 @@ fi
 model_info() {
   M_ID="$1"; M_FILE=""; M_CTX=32768; M_KV=q8_0; M_THINK=4096; M_SPEC=none; M_VISION=""; M_NOTE=""
   M_SAMPLING=(); M_ARGS=()
+  M_DIR=""; M_FILES=()   # for what -hf cannot download: folder, and "name|path in the repo|bytes|sha256" (the first is loaded)
   case "$1" in
+    qwen4)  # Qwen, 35B/3B active + MTP, quantized by ISTA (GSQ-RCO). ia-bench v4 (24 dec 2026): obra 92.4, Groot 76
+      M_LABEL="Qwen4 35B-A3B Q3_K"; M_DESC="Qwen4 35B · MoE 3B activos, MTP, 128K"
+      M_REPO="ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"; M_DIR="$HOME/models/qwen4"
+      # The second file is the n-gram table, which the repo keeps under another name. llama.cpp reads it from the
+      # disk row by row (whatever --load-mode is), so it does not need RAM: only what the page cache can spare.
+      M_FILES=(
+        "Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf|Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf|16614736160|9dfb9b4696d471f16497e8053fd209550858f3dd64ebee7e2572a6e76cfc54f5"
+        "Qwen4-35B-A3B-GSQ-RCO-Q3_K-00002-of-00002.gguf|ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf|21760487616|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      )
+      M_SIZE="38 GB"; M_TAGS="code agent chat"; M_NOTE="principal"; M_SPEC=mtp; M_CTX=131072
+      M_SAMPLING=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
+      # 34 does not start and 36 leaves only 154 MiB of VRAM with the desktop open. The MoE cache is no faster.
+      M_ARGS=(-ngl "${IA_NGL:-99}" --n-cpu-moe "${IA_CPU_MOE:-37}" -b 2048 -ub 2048 --load-mode none --fit off) ;;
     groot19)  # GrootTeam, qwen35moe 19B/3B active + MTP head. ia-bench v2 (14 dec 2026): suite 100
       M_LABEL="Groot 19B-A3B Q4_K_M"; M_DESC="Groot 19B · MoE 3B activos, MTP, 128K"
       M_REPO="GrootTeam/Groot-19B-A3B-261023-GGUF:Q4_K_M"; M_FILE="Groot-19B-A3B-261023-Q4_K_M.gguf"
-      M_SIZE="11,7 GB"; M_TAGS="code agent chat"; M_NOTE="principal"; M_SPEC=mtp; M_CTX=131072
+      M_SIZE="11,7 GB"; M_TAGS="code agent chat"; M_NOTE="reserva"; M_SPEC=mtp; M_CTX=131072
       M_SAMPLING=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
       # Shared layers and some experts on the GPU, the rest of the experts in RAM; -ub 2048 doubles
       # prompt speed (the experts cross PCIe once per batch). --load-mode none: the experts in RAM
@@ -170,9 +185,15 @@ repo_dir() {  # Hugging Face cache folder of a repo: owner/name:quant → models
   echo "$HF_CACHE/models--${r%%/*}--${r#*/}"
 }
 
+model_dir() { echo "${M_DIR:-$(repo_dir "$M_REPO")}"; }
+
 installed() {  # $1 = model id
   model_info "$1"
-  local d; d="$(repo_dir "$M_REPO")"
+  local d f; d="$(model_dir)"
+  if [[ -n "$M_DIR" ]]; then
+    for f in "${M_FILES[@]}"; do [[ -f "$d/${f%%|*}" ]] || return 1; done
+    return 0
+  fi
   [[ -d "$d" ]] && find "$d" -iname "*$M_FILE*" ! -iname "*.incomplete" ! -iname "*.part" \
     ! -iname "*.downloadInProgress" 2>/dev/null | grep -q .
 }
@@ -201,10 +222,10 @@ norm_tag() {  # also the Spanish names
 
 # ---------- voxel: state ----------
 
-current() {  # model and mode saved by the last «ia <model>» (groot19 by default)
-  CUR_MODEL=groot19; CUR_SPEC=""
+current() {  # model and mode saved by the last «ia <model>» (qwen4 by default)
+  CUR_MODEL=qwen4; CUR_SPEC=""
   if [[ -f "$ENV_FILE" ]]; then
-    CUR_MODEL="$(sed -n 's/^IA_MODEL=//p' "$ENV_FILE")"; CUR_MODEL="${CUR_MODEL:-groot19}"
+    CUR_MODEL="$(sed -n 's/^IA_MODEL=//p' "$ENV_FILE")"; CUR_MODEL="${CUR_MODEL:-qwen4}"
     CUR_SPEC="$(sed -n 's/^IA_SPEC=//p' "$ENV_FILE")"
   fi
 }
@@ -251,7 +272,7 @@ spec_mode() {  # $1 = requested mode (empty: the model's default) → none|mtp
 }
 
 serve() {  # serve [model [mode]]: exec llama-server in the foreground
-  local id="${1:-${IA_MODEL:-groot19}}" mode host="${IA_HOST:-127.0.0.1}" kv args=()
+  local id="${1:-${IA_MODEL:-qwen4}}" mode host="${IA_HOST:-127.0.0.1}" kv args=()
   model_info "$id" || { echo "✗ No conozco el modelo «${id}». Opciones: $MODEL_IDS voice"; exit 1; }
   kv="${IA_KV:-$M_KV}"
   mode="$(spec_mode "${2:-${IA_SPEC:-}}")"
@@ -283,7 +304,12 @@ serve() {  # serve [model [mode]]: exec llama-server in the foreground
 
   echo "=== $M_LABEL · $(tags_line "$M_TAGS") ==="
   echo "   contexto $ctx · pensar ≤ ${think:-no} · caché KV $kv · ${mode/none/sin MTP} · escucha en $host:$PORT"
-  installed "$id" || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; watch_download "$id" & }
+  if [[ -n "$M_DIR" ]]; then
+    installed "$id" || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; download_files; }
+    src=(-m "$M_DIR/${M_FILES[0]%%|*}")
+  else
+    installed "$id" || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; watch_download "$id" & }
+  fi
   # shellcheck disable=SC2086
   exec "$SERVER" "${src[@]}" ${args[@]+"${args[@]}"} ${M_SAMPLING[@]+"${M_SAMPLING[@]}"} \
     ${M_ARGS[@]+"${M_ARGS[@]}"} ${extra[@]+"${extra[@]}"} -c "$ctx" -np 1 --host "$host" --port "$PORT" --jinja --alias local --metrics \
@@ -293,6 +319,35 @@ serve() {  # serve [model [mode]]: exec llama-server in the foreground
 serve_voice() {  # Chatterbox on its own port, local only (ia say reaches it through ssh)
   installed voice || { echo "   ↓ Primera vez: descargando ~${M_SIZE}…"; watch_download voice & }
   exec "$SERVER" -hf "$M_REPO" --host 127.0.0.1 --port "$VOICE_PORT" -np 1 -c 8192 --tts-lang es
+}
+
+download_files() {  # M_FILES into M_DIR: resumes, checks the sum, and never two at once in the same folder
+  local entry name path bytes sum part have free watcher
+  mkdir -p "$M_DIR"
+  exec 9>"$M_DIR/.lock"
+  flock -n 9 || { echo "✗ Ya hay una descarga en marcha en $M_DIR"; exit 1; }
+  for entry in "${M_FILES[@]}"; do
+    IFS='|' read -r name path bytes sum <<< "$entry"
+    part="$M_DIR/$name.part"; have=0
+    [[ ! -f "$M_DIR/$name" ]] || continue
+    [[ ! -f "$part" ]] || have="$(stat -c %s "$part")"
+    free="$(df --output=avail -B1 "$M_DIR" | tail -1)"
+    (( free > bytes - have + 10000000000 )) || { echo "✗ No hay sitio para $name ($((bytes / 1000000000)) GB y 10 de margen)"; exit 1; }
+    if (( have < bytes )); then
+      { while sleep 15; do echo "   ↓ $name: $(( $(stat -c %s "$part" 2>/dev/null || echo 0) * 100 / bytes )) %"; done; } 9>&- &
+      watcher=$!
+      if ! curl -fsSL --retry 5 -C - -o "$part" "https://huggingface.co/$M_REPO/resolve/main/$path" 9>&-; then
+        kill "$watcher"; echo "✗ Se cortó la descarga de $name: repite la orden y sigue donde iba"; exit 1
+      fi
+      kill "$watcher"
+    fi
+    echo "   comprobando $name…"
+    if ! echo "$sum  $part" | sha256sum -c --status; then
+      echo "✗ $name no coincide con su suma. Bórralo y repite: rm $part"; exit 1
+    fi
+    mv "$part" "$M_DIR/$name"
+  done
+  exec 9>&-
 }
 
 watch_download() {  # background: download progress until the model is in the cache or the server ends
@@ -570,7 +625,7 @@ list_models() {
   echo "Modelos (en $HF_CACHE):"
   for id in $MODEL_IDS voice; do
     model_info "$id"; known="$known $(repo_dir "$M_REPO")"
-    if installed "$id"; then mark="✓ $(du -sh "$(repo_dir "$M_REPO")" 2>/dev/null | cut -f1)"; else mark="↓ ~$M_SIZE"; fi
+    if installed "$id"; then mark="✓ $(du -sh "$(model_dir)" 2>/dev/null | cut -f1)"; else mark="↓ ~$M_SIZE"; fi
     printf "  %-8s %-10s %s%s\n" "$id" "$mark" "$(tags_line "$M_TAGS")" "${M_NOTE:+ ($M_NOTE)}"
   done
   local others; others="$(orphans "$known")"
@@ -615,7 +670,7 @@ confirm_rm() {  # $1 = what, rest = paths
 remove_model() {
   local id="${1:-}" d
   model_info "$id" 2>/dev/null || { echo "Uso: ia rm <$MODEL_IDS voice>   (lo demás: ia clean)"; exit 1; }
-  d="$(repo_dir "$M_REPO")"
+  d="$(model_dir)"
   [[ -d "$d" ]] || { echo "$id no está descargado."; return 0; }
   current
   if [[ "$CUR_MODEL" == "$id" ]] && up "$PORT"; then echo "→ $id está en marcha; lo paro."; stop_all; fi
@@ -760,6 +815,7 @@ probe() {  # ia probe <model> [ctx…]: loads the model on a spare port with eac
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 case "$cmd" in   # short names, also «ia groot 19»
+  qwen) cmd=qwen4 ;;
   groot) if [[ "${1:-}" =~ ^[0-9]+$ ]]; then cmd="$cmd$1"; shift; else cmd=groot19; fi ;;
 esac
 case "$cmd" in

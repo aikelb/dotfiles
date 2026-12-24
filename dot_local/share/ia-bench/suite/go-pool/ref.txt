@@ -1,0 +1,87 @@
+package pool
+
+import (
+	"context"
+	"sync"
+)
+
+// Map calls fn for every item, with at most limit calls at the same time, and returns the results in the order of the items.
+func Map[T, R any](ctx context.Context, items []T, limit int, fn func(context.Context, T) (R, error)) ([]R, error) {
+	results := make([]R, len(items))
+	if len(items) == 0 {
+		return results, nil
+	}
+	inner, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		next     int
+		first    error
+		panicked bool
+		value    any
+	)
+	take := func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if first == nil && !panicked && ctx.Err() != nil {
+			first = ctx.Err()
+		}
+		if first != nil || panicked || next == len(items) {
+			return 0, false
+		}
+		next++
+		return next - 1, true
+	}
+	run := func(i int) {
+		done := false
+		defer func() {
+			if done {
+				return
+			}
+			v := recover()
+			mu.Lock()
+			defer mu.Unlock()
+			if !panicked {
+				panicked, value = true, v
+			}
+			cancel()
+		}()
+		r, err := fn(inner, items[i])
+		done = true
+		if err != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			if first == nil {
+				first = err
+				if ctx.Err() != nil {
+					first = ctx.Err()
+				}
+			}
+			cancel()
+			return
+		}
+		results[i] = r
+	}
+	for range min(max(limit, 1), len(items)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i, ok := take()
+				if !ok {
+					return
+				}
+				run(i)
+			}
+		}()
+	}
+	wg.Wait()
+	if panicked {
+		panic(value)
+	}
+	if first != nil {
+		return nil, first
+	}
+	return results, nil
+}

@@ -6,3 +6,6 @@
 .config/opencode/cli.json
 .config/opencode/tui.jsonc
 .config/herdr/config.toml
+# ia-bench v4 (2026-12-24): data of the old tests
+.local/share/ia-bench/agent.json
+.local/share/ia-bench/suite.json

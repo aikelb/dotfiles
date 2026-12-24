@@ -1,6 +1,6 @@
 # ia-server — the text model of `ia` on voxel, for every machine on the VPN.
 # The model and its settings come from ~/.config/ia/server.env, written by `ia <model>`
-# (Groot 19B when it does not exist). Listens on every interface with an API key
+# (Qwen4 35B when it does not exist). Listens on every interface with an API key
 # (~/.config/ia/api-key); ufw only lets the VPN (10.48.237.0/24) reach port 8080. Linux only.
 #
 #   ia <model> / ia start / ia stop / ia logs  → use these rather than systemctl

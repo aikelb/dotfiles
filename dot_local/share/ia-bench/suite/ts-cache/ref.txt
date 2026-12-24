@@ -1,0 +1,50 @@
+export type Options = { ttl: number; max: number; now?: () => number };
+export type Cached<R> = { (key: string): Promise<R>; clear(key?: string): void; readonly size: number };
+
+export function cached<R>(load: (key: string) => Promise<R>, { ttl, max, now = Date.now }: Options): Cached<R> {
+  const values = new Map<string, { value: R; end: number }>(); // the one used longest ago, first
+  const loading = new Map<string, Promise<R>>();
+
+  function get(key: string): Promise<R> {
+    const hit = values.get(key);
+    values.delete(key);
+    if (hit && now() < hit.end) {
+      values.set(key, hit);
+      return Promise.resolve(hit.value);
+    }
+    const current = loading.get(key);
+    if (current) return current;
+    const promise: Promise<R> = (async () => load(key))().then(
+      (value) => {
+        if (loading.get(key) === promise) {
+          loading.delete(key);
+          values.delete(key);
+          values.set(key, { value, end: now() + ttl });
+          for (const oldest of values.keys()) {
+            if (values.size <= max) break;
+            values.delete(oldest);
+          }
+        }
+        return value;
+      },
+      (error: unknown) => {
+        if (loading.get(key) === promise) loading.delete(key);
+        throw error;
+      },
+    );
+    loading.set(key, promise);
+    return promise;
+  }
+
+  const clear = (key?: string) => {
+    if (key === undefined) {
+      values.clear();
+      loading.clear();
+    } else {
+      values.delete(key);
+      loading.delete(key);
+    }
+  };
+  const size = { get: () => [...values.values()].filter(({ end }) => now() < end).length };
+  return Object.defineProperty(Object.assign(get, { clear }), "size", size) as Cached<R>;
+}
